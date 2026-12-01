@@ -227,3 +227,11 @@ it('serves the most recently played albums first and skips albums left without p
   await recoverDiscoveryFailures(runtime);
   expect(await pending()).toEqual([{ album_id: 1 }]);
 });
+it('recovers an album whose plays reach it through the track, as on the shelf', async () => {
+  await failure(1);
+  await runtime.DB.exec(
+    'UPDATE lastfm_scrobbles SET album_recorded=0, album_id=NULL WHERE track_id=1;'
+  );
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([{ album_id: 1 }]);
+});
