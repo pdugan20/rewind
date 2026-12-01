@@ -58,6 +58,7 @@ import {
   unresolvedAlbums,
 } from '../services/discman/catalog-links.js';
 import { selectRecentAlbums } from '../services/discman/snapshot.js';
+import { discmanStatus } from '../services/discman/status.js';
 import { errorResponses, PaginationMeta } from '../lib/schemas/common.js';
 import {
   buildSparklinesForWindow,
@@ -4853,7 +4854,7 @@ const unresolvedAlbumsRoute = createRoute({
   tags: ['Listening', 'Admin'],
   summary: 'Shelf albums without a catalog tracklist',
   description:
-    'Lists the albums on the current Discman shelf that have no stored Apple Music tracklist, so the player shows only their played songs. Each shelf refresh tries to link albums with no catalog id and retries after 7 days; pin the right id with PUT /admin/albums/{id}/apple-music.',
+    'Lists the albums on the current Discman shelf that have no stored Apple Music tracklist, so the player shows only their played songs. Each shelf refresh tries to link albums with no catalog id, again as soon as a song not yet tried is played from the album and otherwise after 7 days; pin the right id with PUT /admin/albums/{id}/apple-music.',
   responses: {
     200: {
       description: 'Unresolved shelf albums, newest play first',
@@ -4890,6 +4891,67 @@ listening.openapi(unresolvedAlbumsRoute, async (c) => {
       userId
     ),
   });
+});
+
+// GET /v1/listening/admin/discman-status
+const discmanStatusRoute = createRoute({
+  method: 'get',
+  path: '/admin/discman-status',
+  operationId: 'getListeningDiscmanStatus',
+  'x-hidden': true,
+  tags: ['Listening', 'Admin'],
+  summary: 'Why recent albums are or are not on the Discman',
+  description:
+    "Lists the 24 most recently played albums of the last 60 days, newest first, with the first step each one waits on before a Discman shows it. Blockers, in order: filtered (the album, its artist or all its played songs are filtered), identity_conflict (plays reported two MusicBrainz releases; settled automatically when both are in one release group), no_catalog_link, no_tracklist or no_previews (no song preview, so the shelf skips it), outside_shelf (playable but past the shelf's albums), then disc art: disc_art_not_checked, disc_art_pending, disc_art_unresolved or disc_art_failed, with the discovery or provider code in detail. A null blocker means the album is on the shelf with accepted disc art. Times show when the catalog link and disc art were last checked and the next scheduled disc-art check.",
+  responses: {
+    200: {
+      description: 'Recent albums, newest play first',
+      content: {
+        'application/json': {
+          schema: z.object({
+            items: z.array(
+              z.object({
+                album_id: z.number(),
+                album: z.string(),
+                artist: z.string(),
+                last_played_at: z.string(),
+                on_shelf: z.boolean(),
+                disc_art_accepted: z.boolean(),
+                blocker: z
+                  .enum([
+                    'filtered',
+                    'identity_conflict',
+                    'no_catalog_link',
+                    'no_tracklist',
+                    'no_previews',
+                    'outside_shelf',
+                    'disc_art_not_checked',
+                    'disc_art_unresolved',
+                    'disc_art_failed',
+                    'disc_art_pending',
+                  ])
+                  .nullable(),
+                detail: z.string().nullable(),
+                apple_music_id: z.number().nullable(),
+                apple_music_pinned: z.boolean(),
+                catalog_link_checked_at: z.string().nullable(),
+                tracklist_synced_at: z.string().nullable(),
+                disc_art_outcome: z.string().nullable(),
+                disc_art_checked_at: z.string().nullable(),
+                disc_art_next_check: z.string().nullable(),
+              })
+            ),
+          }),
+        },
+      },
+    },
+    ...errorResponses(401),
+  },
+});
+
+listening.openapi(discmanStatusRoute, async (c) => {
+  const db = createDb(c.env.DB);
+  return c.json({ items: await discmanStatus(db, c.get('userId')) });
 });
 
 // PUT /v1/listening/admin/albums/{id}/apple-music

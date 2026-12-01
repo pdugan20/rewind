@@ -62,12 +62,15 @@ async function seed() {
       userId: 2,
     })
     .returning();
+  // Played before the last catalog check, so only the recent-album retry applies.
+  const playedAt = new Date(Date.now() - 3 * 86400000).toISOString();
   await db.insert(lastfmScrobbles).values({
     trackId: track.id,
     albumId: album.id,
     albumRecorded: 1,
     userId: 2,
-    scrobbledAt: new Date().toISOString(),
+    scrobbledAt: playedAt,
+    createdAt: playedAt,
   });
   return { album, artist, track };
 }

@@ -23,6 +23,7 @@ const eligible = `c.user_id=1 AND c.active_job IS NULL AND c.hidden_job IS NULL
   AND EXISTS (SELECT 1 FROM cd_artwork_checks k WHERE k.user_id=c.user_id AND k.album_id=c.album_id
     AND k.completed_at IS NOT NULL AND k.outcome IN ('identity_required','source_unavailable'))
   AND NOT EXISTS (SELECT 1 FROM cd_artwork_checks k WHERE k.user_id=c.user_id AND k.album_id=c.album_id AND k.completed_at IS NULL)
+  AND EXISTS (SELECT 1 FROM lastfm_scrobbles s WHERE s.user_id=c.user_id AND s.album_id=c.album_id AND s.album_recorded=1)
   AND NOT EXISTS (SELECT 1 FROM cd_artwork_jobs j WHERE j.user_id=c.user_id AND j.album_id=c.album_id
     AND (j.state IN ('queued','submitted','provider_unknown','pending')
       OR (j.state='needs_registration' AND COALESCE(j.validation_state,'') IN ('','claimed','passed'))))
@@ -37,10 +38,15 @@ const bindings = [
  * meaningful catalog-evidence revision. A completed attempt saves the snapshot
  * again, so timestamps and repeated identical enrichment cannot re-admit it.
  * The existing unique pending-check index plus a transactional admission/event
- * pair protects concurrent schedulers. No active artwork or history is reset. */
+ * pair protects concurrent schedulers. No active artwork or history is reset.
+ * The most recently played albums go first, since they are the ones a shelf
+ * shows; an album left without plays of its own (a split whose plays were
+ * filed under Various Artists) is never shown and is not retried. */
 export async function recoverDiscoveryFailures(env: ArtworkEnv) {
   const rows = await env.DB.prepare(
-    `SELECT c.album_id FROM cd_artwork_albums c WHERE ${eligible} ORDER BY c.last_checked_at DESC,c.album_id LIMIT 2`
+    `SELECT c.album_id FROM cd_artwork_albums c WHERE ${eligible}
+     ORDER BY (SELECT MAX(s.scrobbled_at) FROM lastfm_scrobbles s WHERE s.user_id=c.user_id AND s.album_id=c.album_id) DESC,
+       c.last_checked_at DESC,c.album_id LIMIT 2`
   )
     .bind(...bindings)
     .all<{ album_id: number }>();

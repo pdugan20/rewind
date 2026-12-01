@@ -54,13 +54,19 @@ inputs; an integration test checks discovery edits retain it and rendering edits
 invalidate it, preserving existing paid-generation deduplication.
 
 The existing artwork scheduled handler selects only already-enrolled owner albums
-with a completed relevant source failure from an older policy. Each run prioritizes the most recently checked failures and admits at
+with a completed relevant source failure from an older policy. Each run prioritizes the most recently played albums and admits at
 most two. Active artwork, hidden artwork, pins, review holds, identity conflicts,
-filtered entities, unfinished checks and active processing jobs are excluded. The
+filtered entities, unfinished checks, active processing jobs and albums left
+without plays of their own (splits filed under Various Artists) are excluded. The
 existing outbox and unique unfinished-check index are reused. Admission and a
 policy/check audit event are transactional; overlapping handlers admit one check.
 A completed retry is not admitted repeatedly under the same policy, even if it fails
 again. Normal listening-triggered admission retains its cooldown behavior.
+
+A catalog link corrected while a check runs makes that check describe the old
+identity, and the admission the correction requested is ignored while the check
+is pending. A completed check therefore admits one more check when the album's
+catalog identity no longer matches the snapshot it recorded.
 
 Existing Workflow backoff and bounded interruption recovery remain responsible for
 provider outages. This revision does not convert unresolved or conflicting catalog
