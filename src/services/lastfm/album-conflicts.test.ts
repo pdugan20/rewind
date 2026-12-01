@@ -126,3 +126,21 @@ it('leaves the conflict for the next refresh when MusicBrainz is unavailable', a
     conflictingMbid: REPORTED,
   });
 });
+it('keeps a cross-group hold when a later play reports an edition of the first release', async () => {
+  const id = await conflicted();
+  const EDITION = '33333333-3333-4333-8333-333333333333';
+  musicBrainz({
+    [STORED]: 'group-1',
+    [REPORTED]: 'group-2',
+    [EDITION]: 'group-1',
+  });
+  expect(await settleAlbumConflicts(db)).toEqual({ checked: 1, settled: 0 });
+  const [artist] = await db.select().from(lastfmArtists);
+  await upsertAlbum(db, 'Synthetic Single', artist.id, EDITION, artist.name);
+  expect(await read(id)).toMatchObject({
+    mbid: STORED,
+    identityConflict: 1,
+    conflictingMbid: null,
+  });
+  expect(await settleAlbumConflicts(db)).toEqual({ checked: 0, settled: 0 });
+});

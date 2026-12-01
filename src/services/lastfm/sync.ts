@@ -132,7 +132,10 @@ export async function upsertAlbum(
         .set({
           mbid: sql`COALESCE(${lastfmAlbums.mbid}, ${mbid})`,
           identityConflict: sql`CASE WHEN ${lastfmAlbums.mbid} IS NOT NULL AND ${lastfmAlbums.mbid} != ${mbid} THEN 1 ELSE ${lastfmAlbums.identityConflict} END`,
-          conflictingMbid: sql`CASE WHEN ${lastfmAlbums.mbid} IS NOT NULL AND ${lastfmAlbums.mbid} != ${mbid} THEN ${mbid} ELSE ${lastfmAlbums.conflictingMbid} END`,
+          // Only the release that raised the conflict is compared. A later
+          // id must not replace one still waiting, or one MusicBrainz already
+          // placed in another release group (that hold stays for an admin).
+          conflictingMbid: sql`CASE WHEN ${lastfmAlbums.identityConflict} = 0 AND ${lastfmAlbums.mbid} IS NOT NULL AND ${lastfmAlbums.mbid} != ${mbid} THEN ${mbid} ELSE ${lastfmAlbums.conflictingMbid} END`,
           updatedAt: new Date().toISOString(),
         })
         .where(

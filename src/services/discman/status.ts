@@ -15,13 +15,12 @@ import { scrobbleAlbumId } from '../../lib/scrobble-album.js';
 import {
   DISCMAN_CANDIDATE_LIMIT,
   albumsWithArtwork,
+  buildDiscmanSnapshot,
   readDiscmanSnapshot,
   selectRecentAlbums,
 } from './snapshot.js';
 
 const RECENT_PLAY_DAYS = 60;
-// The shelf's own preview rule (snapshot.ts): Apple's preview host only.
-const PREVIEW_PREFIX = 'https://audio-ssl.itunes.apple.com/';
 
 export type ShelfBlocker =
   | 'filtered'
@@ -70,7 +69,6 @@ interface StatusRow {
   catalog_link_checked_at: string | null;
   tracklist_synced_at: string | null;
   catalog_tracks: number;
-  catalog_previews: number;
   art_outcome: string | null;
   art_code: string | null;
   art_error_code: string | null;
@@ -88,7 +86,12 @@ const FAILED_ART = new Set(['generation_failed', 'generation_unknown']);
 
 function blockerFor(
   row: StatusRow,
-  shelf: { onShelf: boolean; candidate: boolean; hasArt: boolean }
+  shelf: {
+    onShelf: boolean;
+    candidate: boolean;
+    playable: boolean;
+    hasArt: boolean;
+  }
 ): Pick<ShelfAlbumStatus, 'blocker' | 'detail'> {
   if (shelf.onShelf && shelf.hasArt) return { blocker: null, detail: null };
   if (row.filtered || !row.audible_plays)
@@ -99,8 +102,7 @@ function blockerFor(
     // Every unfiltered album this recent is a shelf candidate unless it is an
     // art-less album sharing its title with another artist's (a split).
     if (!shelf.candidate) return { blocker: 'split_title', detail: null };
-    if (row.catalog_previews > 0)
-      return { blocker: 'outside_shelf', detail: null };
+    if (shelf.playable) return { blocker: 'outside_shelf', detail: null };
     if (!row.catalog_linked)
       return { blocker: 'no_catalog_link', detail: null };
     if (row.catalog_tracks === 0)
@@ -153,9 +155,6 @@ export async function discmanStatus(
       a.tracklist_synced_at,
       (SELECT COUNT(*) FROM lastfm_album_tracks t
         WHERE t.user_id = a.user_id AND t.album_id = a.id) AS catalog_tracks,
-      (SELECT COUNT(*) FROM lastfm_album_tracks t
-        WHERE t.user_id = a.user_id AND t.album_id = a.id
-          AND t.preview_url LIKE ${`${PREVIEW_PREFIX}%`}) AS catalog_previews,
       c.discovery_outcome AS art_outcome,
       json_extract(c.discovery_evidence, '$.code') AS art_code,
       json_extract(c.discovery_evidence, '$.generation_error_code') AS art_error_code,
@@ -168,9 +167,16 @@ export async function discmanStatus(
     ORDER BY recent.last_played_at DESC, a.id DESC`);
   const snapshot = await readDiscmanSnapshot(db, userId);
   const shelf = new Set(snapshot?.albums.map((album) => album.id) ?? []);
-  const candidates = new Set(
-    (await selectRecentAlbums(db, userId)).map((album) => album.albumId)
-  );
+  const selected = await selectRecentAlbums(db, userId);
+  const candidates = new Set(selected.map((album) => album.albumId));
+  // Whether a candidate off the shelf has a song to play, decided by building
+  // its disc exactly as the shelf would (filtered songs, played-song fallback).
+  const playable = new Set<number>();
+  for (const album of selected) {
+    if (shelf.has(album.albumId)) continue;
+    const built = await buildDiscmanSnapshot(db, userId, new Date(), [album]);
+    if (built.albums.length) playable.add(album.albumId);
+  }
   const withArtwork = await albumsWithArtwork(db, userId);
   return rows.map((row) => {
     const onShelf = shelf.has(row.album_id);
@@ -185,6 +191,7 @@ export async function discmanStatus(
       ...blockerFor(row, {
         onShelf,
         candidate: candidates.has(row.album_id),
+        playable: playable.has(row.album_id),
         hasArt,
       }),
       apple_music_id: row.apple_music_id,

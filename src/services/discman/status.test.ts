@@ -118,3 +118,35 @@ it('attributes plays like the shelf and names same-title splits', async () => {
     [splitB, 'split_title'],
   ]);
 });
+it('reports no previews when the only preview is on a filtered song', async () => {
+  const album = await played('Filtered Preview', 1, { preview: true });
+  await env.DB.prepare(
+    'UPDATE lastfm_tracks SET is_filtered = 1 WHERE album_id = ?'
+  )
+    .bind(album)
+    .run();
+  const [{ artist_id: artistId }] = (
+    await env.DB.prepare('SELECT artist_id FROM lastfm_albums WHERE id = ?')
+      .bind(album)
+      .all<{ artist_id: number }>()
+  ).results;
+  const [other] = await db
+    .insert(lastfmTracks)
+    .values({ name: 'Unlisted Song', artistId, albumId: album })
+    .returning();
+  const at = new Date().toISOString();
+  await db.insert(lastfmScrobbles).values({
+    trackId: other.id,
+    albumId: album,
+    albumRecorded: 1,
+    scrobbledAt: at,
+    createdAt: at,
+  });
+  await publishDiscmanSnapshot(db, 1);
+  const [item] = await discmanStatus(db, 1);
+  expect([item.album_id, item.on_shelf, item.blocker]).toEqual([
+    album,
+    false,
+    'no_previews',
+  ]);
+});
