@@ -24,11 +24,11 @@ beforeEach(async () => {
 async function played(
   name: string,
   minutesAgo: number,
-  options: { preview?: boolean; filtered?: boolean } = {}
+  options: { preview?: boolean; filtered?: boolean; artist?: string } = {}
 ) {
   const [artist] = await db
     .insert(lastfmArtists)
-    .values({ name: `${name} Artist` })
+    .values({ name: options.artist ?? `${name} Artist` })
     .returning();
   const [album] = await db
     .insert(lastfmAlbums)
@@ -93,4 +93,28 @@ it('names the first step each recent album waits on, newest play first', async (
     disc_art_outcome: 'identity_required',
     disc_art_next_check: '2099-01-01T00:00:00.000Z',
   });
+});
+it('attributes plays like the shelf and names same-title splits', async () => {
+  const legacy = await played('Legacy', 1, { preview: true });
+  // A play from before album snapshots reaches its album through the track.
+  await env.DB.prepare(
+    'UPDATE lastfm_scrobbles SET album_recorded = 0, album_id = NULL WHERE album_id = ?'
+  )
+    .bind(legacy)
+    .run();
+  const splitA = await played('Shared Title', 2, {
+    preview: true,
+    artist: 'First Artist',
+  });
+  const splitB = await played('Shared Title', 3, {
+    preview: true,
+    artist: 'Second Artist',
+  });
+  await publishDiscmanSnapshot(db, 1);
+  const items = await discmanStatus(db, 1);
+  expect(items.map((item) => [item.album_id, item.blocker])).toEqual([
+    [legacy, 'disc_art_not_checked'],
+    [splitA, 'split_title'],
+    [splitB, 'split_title'],
+  ]);
 });

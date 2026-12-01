@@ -22,19 +22,16 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 /** A single whose plays reported its 7" release, then its digital release. */
-async function conflicted() {
+async function conflicted(
+  name = 'Synthetic Single',
+  ids: [string, string] = [STORED, REPORTED]
+) {
   const [artist] = await db
     .insert(lastfmArtists)
-    .values({ name: 'Synthetic Singer' })
+    .values({ name: `${name} Singer` })
     .returning();
-  const first = await upsertAlbum(
-    db,
-    'Synthetic Single',
-    artist.id,
-    STORED,
-    artist.name
-  );
-  await upsertAlbum(db, 'Synthetic Single', artist.id, REPORTED, artist.name);
+  const first = await upsertAlbum(db, name, artist.id, ids[0], artist.name);
+  await upsertAlbum(db, name, artist.id, ids[1], artist.name);
   return first.id;
 }
 
@@ -76,6 +73,34 @@ it('settles two editions of one release group by adopting the reported id', asyn
   const [artist] = await db.select().from(lastfmArtists);
   await upsertAlbum(db, 'Synthetic Single', artist.id, REPORTED, artist.name);
   expect((await read(id)).identityConflict).toBe(0);
+});
+
+it('moves a conflict MusicBrainz keeps failing on behind the others', async () => {
+  const failing = await conflicted();
+  const OTHER_STORED = '11111111-1111-4111-8111-111111111111';
+  const OTHER_REPORTED = '22222222-2222-4222-8222-222222222222';
+  const settles = await conflicted('Other Single', [
+    OTHER_STORED,
+    OTHER_REPORTED,
+  ]);
+  await db
+    .update(lastfmAlbums)
+    .set({ updatedAt: '2026-11-01T00:00:00.000Z' })
+    .where(eq(lastfmAlbums.id, failing));
+  await db
+    .update(lastfmAlbums)
+    .set({ updatedAt: '2026-11-02T00:00:00.000Z' })
+    .where(eq(lastfmAlbums.id, settles));
+  musicBrainz({
+    [STORED]: 503,
+    [REPORTED]: 'group-1',
+    [OTHER_STORED]: 'group-2',
+    [OTHER_REPORTED]: 'group-2',
+  });
+  expect(await settleAlbumConflicts(db)).toEqual({ checked: 0, settled: 0 });
+  expect(await settleAlbumConflicts(db)).toEqual({ checked: 1, settled: 1 });
+  expect((await read(settles)).identityConflict).toBe(0);
+  expect((await read(failing)).conflictingMbid).toBe(REPORTED);
 });
 
 it('keeps a conflict between release groups and does not compare the pair again', async () => {

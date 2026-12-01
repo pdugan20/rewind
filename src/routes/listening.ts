@@ -4902,7 +4902,7 @@ const discmanStatusRoute = createRoute({
   tags: ['Listening', 'Admin'],
   summary: 'Why recent albums are or are not on the Discman',
   description:
-    "Lists the 24 most recently played albums of the last 60 days, newest first, with the first step each one waits on before a Discman shows it. Blockers, in order: filtered (the album, its artist or all its played songs are filtered), identity_conflict (plays reported two MusicBrainz releases; settled automatically when both are in one release group), no_catalog_link, no_tracklist or no_previews (no song preview, so the shelf skips it), outside_shelf (playable but past the shelf's albums), then disc art: disc_art_not_checked, disc_art_pending, disc_art_unresolved or disc_art_failed, with the discovery or provider code in detail. A null blocker means the album is on the shelf with accepted disc art. Times show when the catalog link and disc art were last checked and the next scheduled disc-art check.",
+    "Lists the 24 most recently played albums of the last 60 days, newest first, with the first step each one waits on before a Discman shows it. Blockers, in order: filtered (the album, its artist or all its recent played songs are filtered), identity_conflict (plays reported two MusicBrainz releases; settled automatically when both are in one release group), split_title (no accepted disc art and another artist's recent album has the same title, as an unfiled various-artists split), no_catalog_link, no_tracklist or no_previews (no song preview, so the shelf skips it), outside_shelf (playable but past the shelf's albums), then disc art: disc_art_not_checked, disc_art_pending, disc_art_unresolved or disc_art_failed, with the discovery or provider code in detail. A null blocker means the album is on the shelf with accepted disc art. Times show when the catalog link and disc art were last checked and the next scheduled disc-art check.",
   responses: {
     200: {
       description: 'Recent albums, newest play first',
@@ -4921,6 +4921,7 @@ const discmanStatusRoute = createRoute({
                   .enum([
                     'filtered',
                     'identity_conflict',
+                    'split_title',
                     'no_catalog_link',
                     'no_tracklist',
                     'no_previews',

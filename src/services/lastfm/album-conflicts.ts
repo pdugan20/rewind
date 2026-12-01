@@ -11,7 +11,7 @@
  * different release groups stay in conflict for an admin to resolve.
  */
 
-import { and, desc, eq, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, isNotNull } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { lastfmAlbums } from '../../db/schema/lastfm.js';
 import { enrollForDiscArt } from '../itunes/album-enrich.js';
@@ -25,7 +25,8 @@ const RELEASE_ID =
 
 /**
  * The release group of a MusicBrainz release: its id, null when MusicBrainz
- * has no such release, or undefined when the lookup should be tried again.
+ * has no such release (400 for a malformed id, 404 for an unknown one), or
+ * undefined when the lookup should be tried again.
  */
 async function releaseGroupOf(
   mbid: string
@@ -42,7 +43,7 @@ async function releaseGroupOf(
     }
   ).catch(() => undefined);
   if (!response) return undefined;
-  if (response.status === 404) return null;
+  if (response.status === 400 || response.status === 404) return null;
   if (!response.ok) return undefined;
   const body = await response
     .json<{ 'release-group'?: { id?: string } }>()
@@ -71,16 +72,11 @@ export async function settleAlbumConflicts(
         isNotNull(lastfmAlbums.conflictingMbid)
       )
     )
-    .orderBy(desc(lastfmAlbums.updatedAt))
+    // Least recently attempted first: a failed lookup moves to the back, so
+    // one release MusicBrainz keeps failing on cannot hold up the others.
+    .orderBy(asc(lastfmAlbums.updatedAt))
     .limit(CONFLICTS_PER_REFRESH);
   for (const album of conflicts) {
-    const stored = await releaseGroupOf(album.mbid!);
-    if (stored === undefined) continue;
-    await new Promise((resolve) => setTimeout(resolve, MUSICBRAINZ_SPACING_MS));
-    const reported = await releaseGroupOf(album.conflictingMbid!);
-    if (reported === undefined) continue;
-    totals.checked++;
-    const sameRecord = stored !== null && stored === reported;
     // Only the conflict that was compared; a newer play may have changed it.
     const unchanged = and(
       eq(lastfmAlbums.id, album.id),
@@ -90,6 +86,18 @@ export async function settleAlbumConflicts(
       eq(lastfmAlbums.conflictingMbid, album.conflictingMbid!)
     );
     const updatedAt = new Date().toISOString();
+    const stored = await releaseGroupOf(album.mbid!);
+    await new Promise((resolve) => setTimeout(resolve, MUSICBRAINZ_SPACING_MS));
+    const reported =
+      stored === undefined
+        ? undefined
+        : await releaseGroupOf(album.conflictingMbid!);
+    if (reported === undefined) {
+      await db.update(lastfmAlbums).set({ updatedAt }).where(unchanged);
+      continue;
+    }
+    totals.checked++;
+    const sameRecord = stored !== null && stored === reported;
     if (!sameRecord) {
       // A real conflict: keep the hold, and stop comparing the same pair.
       await db

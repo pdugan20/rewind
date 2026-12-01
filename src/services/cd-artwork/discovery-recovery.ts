@@ -45,7 +45,7 @@ const bindings = [
 export async function recoverDiscoveryFailures(env: ArtworkEnv) {
   const rows = await env.DB.prepare(
     `SELECT c.album_id FROM cd_artwork_albums c WHERE ${eligible}
-     ORDER BY (SELECT MAX(s.scrobbled_at) FROM lastfm_scrobbles s WHERE s.user_id=c.user_id AND s.album_id=c.album_id) DESC,
+     ORDER BY (SELECT MAX(s.scrobbled_at) FROM lastfm_scrobbles s WHERE s.user_id=c.user_id AND s.album_id=c.album_id AND s.album_recorded=1) DESC,
        c.last_checked_at DESC,c.album_id LIMIT 2`
   )
     .bind(...bindings)

@@ -340,6 +340,26 @@ describe('durable discovery and recovery', () => {
     expect(await checks()).toHaveLength(2);
     expect((await checks())[1].completed_at).not.toBeNull();
   });
+  it('rechecks a changed catalog link when a Workflow step retries a finished check', async () => {
+    await identity();
+    await play();
+    const create = vi.fn(async () => ({}));
+    const target = dispatcher(create);
+    provider([]);
+    const [first] = await checks();
+    await checkListeningArtwork(target, first.id);
+    expect(await checks()).toHaveLength(1);
+    // The recheck after completion failed; the step runs again after a correction.
+    await runtime.DB.exec(
+      'UPDATE lastfm_albums SET apple_music_id=1543047817 WHERE id=1'
+    );
+    expect((await checkListeningArtwork(target, first.id)).outcome).toBe(
+      'cancelled'
+    );
+    const [, again] = await checks();
+    expect(again.completed_at).toBeNull();
+    expect(create).toHaveBeenCalledOnce();
+  });
   it('honors Retry-After without completing pending work prematurely', async () => {
     await identity();
     await play();
