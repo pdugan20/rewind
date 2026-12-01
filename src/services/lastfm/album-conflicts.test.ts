@@ -144,3 +144,17 @@ it('keeps a cross-group hold when a later play reports an edition of the first r
   });
   expect(await settleAlbumConflicts(db)).toEqual({ checked: 0, settled: 0 });
 });
+it('leaves the hold for an admin when a third release arrives before settlement', async () => {
+  const id = await conflicted();
+  const THIRD = '44444444-4444-4444-8444-444444444444';
+  const [artist] = await db.select().from(lastfmArtists);
+  await upsertAlbum(db, 'Synthetic Single', artist.id, THIRD, artist.name);
+  expect(await read(id)).toMatchObject({
+    mbid: STORED,
+    identityConflict: 1,
+    conflictingMbid: null,
+  });
+  const fetcher = musicBrainz({ [STORED]: 'group-1' });
+  expect(await settleAlbumConflicts(db)).toEqual({ checked: 0, settled: 0 });
+  expect(fetcher).not.toHaveBeenCalled();
+});

@@ -183,3 +183,13 @@ it('reports an album past the candidate limit as outside the shelf, not a split'
   );
   expect(item?.blocker).toBe('outside_shelf');
 });
+it('finds a split whose partner is older than the listed albums', async () => {
+  const recent = await played('Pair', 1, { preview: true, artist: 'Pair One' });
+  await played('Pair', 200, { preview: true, artist: 'Pair Two' });
+  for (let i = 0; i < 24; i++) await played(`Between ${i}`, 2 + i);
+  await publishDiscmanSnapshot(db, 1);
+  const item = (await discmanStatus(db, 1)).find(
+    (status) => status.album_id === recent
+  );
+  expect(item?.blocker).toBe('split_title');
+});

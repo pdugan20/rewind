@@ -185,11 +185,25 @@ export async function discmanStatus(
     if (built.albums.length) playable.add(album.albumId);
   }
   const withArtwork = await albumsWithArtwork(db, userId);
-  // Titles compared the way selectRecentAlbums compares them.
+  // Titles compared the way selectRecentAlbums compares them, across every
+  // unfiltered album played in the window: a split's partner can be older
+  // than the albums this report lists.
   const titleKey = (name: string) =>
     name.normalize('NFKC').trim().toLocaleLowerCase('en-US');
+  const titled = await db.all<{ album: string; artist_id: number }>(sql`
+    SELECT DISTINCT a.name AS album, a.artist_id
+    FROM lastfm_scrobbles
+    JOIN lastfm_tracks ON lastfm_tracks.id = lastfm_scrobbles.track_id
+      AND lastfm_tracks.user_id = lastfm_scrobbles.user_id
+    JOIN lastfm_albums a ON a.id = ${scrobbleAlbumId}
+      AND a.user_id = lastfm_scrobbles.user_id
+    JOIN lastfm_artists r ON r.id = a.artist_id AND r.user_id = a.user_id
+    WHERE lastfm_scrobbles.user_id = ${userId}
+      AND lastfm_scrobbles.scrobbled_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ${`-${RECENT_PLAY_DAYS} days`})
+      AND lastfm_tracks.is_filtered = 0 AND a.is_filtered = 0
+      AND r.is_filtered = 0`);
   const artistsByTitle = new Map<string, Set<number>>();
-  for (const row of rows) {
+  for (const row of titled) {
     const artists = artistsByTitle.get(titleKey(row.album)) ?? new Set();
     artists.add(row.artist_id);
     artistsByTitle.set(titleKey(row.album), artists);
