@@ -150,3 +150,36 @@ it('reports no previews when the only preview is on a filtered song', async () =
     'no_previews',
   ]);
 });
+it('reports an album past the candidate limit as outside the shelf, not a split', async () => {
+  const late = await played('Late Album', 1, { preview: true });
+  // Its latest play is a filtered song; its last audible play is older than
+  // 24 other albums, so the shelf's candidate list never reaches it.
+  await env.DB.prepare(
+    'UPDATE lastfm_tracks SET is_filtered = 1 WHERE album_id = ?'
+  )
+    .bind(late)
+    .run();
+  const [{ artist_id: artistId }] = (
+    await env.DB.prepare('SELECT artist_id FROM lastfm_albums WHERE id = ?')
+      .bind(late)
+      .all<{ artist_id: number }>()
+  ).results;
+  const [audible] = await db
+    .insert(lastfmTracks)
+    .values({ name: 'Late Audible Song', artistId, albumId: late })
+    .returning();
+  const at = new Date(Date.now() - 200 * 60000).toISOString();
+  await db.insert(lastfmScrobbles).values({
+    trackId: audible.id,
+    albumId: late,
+    albumRecorded: 1,
+    scrobbledAt: at,
+    createdAt: at,
+  });
+  for (let i = 0; i < 24; i++) await played(`Newer ${i}`, 2 + i);
+  await publishDiscmanSnapshot(db, 1);
+  const item = (await discmanStatus(db, 1)).find(
+    (status) => status.album_id === late
+  );
+  expect(item?.blocker).toBe('outside_shelf');
+});

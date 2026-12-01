@@ -59,6 +59,7 @@ interface StatusRow {
   album_id: number;
   album: string;
   artist: string;
+  artist_id: number;
   last_played_at: string;
   audible_plays: number;
   filtered: number;
@@ -89,6 +90,7 @@ function blockerFor(
   shelf: {
     onShelf: boolean;
     candidate: boolean;
+    split: boolean;
     playable: boolean;
     hasArt: boolean;
   }
@@ -99,9 +101,13 @@ function blockerFor(
   if (row.identity_conflict)
     return { blocker: 'identity_conflict', detail: null };
   if (!shelf.onShelf) {
-    // Every unfiltered album this recent is a shelf candidate unless it is an
-    // art-less album sharing its title with another artist's (a split).
-    if (!shelf.candidate) return { blocker: 'split_title', detail: null };
+    // A recent unfiltered album misses the candidates either as an art-less
+    // title shared with another artist's album (a split) or past their limit.
+    if (!shelf.candidate)
+      return {
+        blocker: shelf.split ? 'split_title' : 'outside_shelf',
+        detail: null,
+      };
     if (shelf.playable) return { blocker: 'outside_shelf', detail: null };
     if (!row.catalog_linked)
       return { blocker: 'no_catalog_link', detail: null };
@@ -146,6 +152,7 @@ export async function discmanStatus(
       LIMIT ${DISCMAN_CANDIDATE_LIMIT}
     )
     SELECT a.id AS album_id, a.name AS album, r.name AS artist,
+      a.artist_id,
       recent.last_played_at, recent.audible_plays,
       (a.is_filtered = 1 OR r.is_filtered = 1) AS filtered,
       (a.identity_conflict = 1 OR r.identity_conflict = 1) AS identity_conflict,
@@ -178,9 +185,20 @@ export async function discmanStatus(
     if (built.albums.length) playable.add(album.albumId);
   }
   const withArtwork = await albumsWithArtwork(db, userId);
+  // Titles compared the way selectRecentAlbums compares them.
+  const titleKey = (name: string) =>
+    name.normalize('NFKC').trim().toLocaleLowerCase('en-US');
+  const artistsByTitle = new Map<string, Set<number>>();
+  for (const row of rows) {
+    const artists = artistsByTitle.get(titleKey(row.album)) ?? new Set();
+    artists.add(row.artist_id);
+    artistsByTitle.set(titleKey(row.album), artists);
+  }
   return rows.map((row) => {
     const onShelf = shelf.has(row.album_id);
     const hasArt = withArtwork.has(row.album_id);
+    const sharedTitle =
+      (artistsByTitle.get(titleKey(row.album))?.size ?? 0) >= 2;
     return {
       album_id: row.album_id,
       album: row.album,
@@ -191,6 +209,7 @@ export async function discmanStatus(
       ...blockerFor(row, {
         onShelf,
         candidate: candidates.has(row.album_id),
+        split: !hasArt && sharedTitle,
         playable: playable.has(row.album_id),
         hasArt,
       }),
