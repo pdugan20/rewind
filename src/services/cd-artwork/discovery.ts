@@ -3,7 +3,10 @@ import { now } from './types.js';
 import { ArtworkError, resolveSource } from './sources.js';
 import { ownedAlbum, enqueue, dispatch, getPendingAutomatic } from './store.js';
 import { selectAutomaticSource } from './selection.js';
-import { DISCOVERY_POLICY } from './discovery-policy.js';
+import {
+  CATALOG_EVIDENCE_CHANGED,
+  DISCOVERY_POLICY,
+} from './discovery-policy.js';
 import { syncGenerationStatus } from './provider-failure.js';
 
 export interface DiscoveryCheck {
@@ -58,7 +61,17 @@ export async function checkListeningArtwork(env: ArtworkEnv, checkId: number) {
   )
     .bind(checkId)
     .first<DiscoveryCheck>();
-  if (!row) return { outcome: 'cancelled', retryAfter: 0 };
+  if (!row) {
+    // A Workflow step retried after this check finished: the recheck that
+    // follows completion may not have run.
+    const done = await env.DB.prepare(
+      'SELECT user_id,album_id FROM cd_artwork_checks WHERE id=?'
+    )
+      .bind(checkId)
+      .first<Pick<DiscoveryCheck, 'user_id' | 'album_id'>>();
+    if (done) await recheckChangedCatalog(env, done);
+    return { outcome: 'cancelled', retryAfter: 0 };
+  }
   const eligible = await env.DB.prepare(
     "SELECT c.album_id FROM cd_artwork_albums c JOIN lastfm_albums a ON a.id=c.album_id AND a.user_id=c.user_id JOIN lastfm_artists r ON r.id=a.artist_id AND r.user_id=a.user_id LEFT JOIN cd_artwork_jobs j ON j.id=c.active_job AND j.user_id=c.user_id AND j.album_id=c.album_id WHERE c.user_id=? AND c.album_id=? AND c.release_id=? AND c.medium_position=? AND c.pinned=0 AND c.review_hold=0 AND a.is_filtered=0 AND r.is_filtered=0 AND (SELECT enabled FROM cd_artwork_control WHERE id=1)=1 AND NOT (COALESCE(j.state,'')='accepted' AND COALESCE(json_extract(j.input,'$.source_kind'),'')='retail')"
   )
@@ -225,12 +238,42 @@ export async function checkListeningArtwork(env: ArtworkEnv, checkId: number) {
       .first<{ discovery_outcome: string }>();
     outcome = stored?.discovery_outcome ?? outcome;
   }
-  if (!retryAfter) await finishCheck(env, row, outcome);
+  if (!retryAfter) {
+    await finishCheck(env, row, outcome);
+    await recheckChangedCatalog(env, row);
+  }
   return {
     outcome,
     retryAfter,
     ...(capacityRetry ? { capacityRetry: true } : {}),
   };
+}
+
+/**
+ * A catalog link can be corrected while a check runs (the shelf refresh
+ * revalidates stored ids). The check then records evidence about the old
+ * identity, and the admission the correction asked for was ignored because
+ * this check was still pending. Admit a fresh check once this one is done;
+ * it records the current identity, so a stable album is checked only once.
+ */
+async function recheckChangedCatalog(
+  env: ArtworkEnv,
+  row: Pick<DiscoveryCheck, 'user_id' | 'album_id'>
+) {
+  const admitted = await env.DB.prepare(
+    `INSERT OR IGNORE INTO cd_artwork_checks(user_id,album_id,release_id,medium_position)
+     SELECT c.user_id,c.album_id,c.release_id,c.medium_position FROM cd_artwork_albums c
+     JOIN lastfm_albums a ON a.id=c.album_id AND a.user_id=c.user_id
+     JOIN lastfm_artists r ON r.id=a.artist_id AND r.user_id=a.user_id
+     WHERE c.user_id=? AND c.album_id=? AND c.pinned=0 AND c.review_hold=0
+       AND a.is_filtered=0 AND r.is_filtered=0
+       AND a.identity_conflict=0 AND r.identity_conflict=0
+       AND (SELECT enabled FROM cd_artwork_control WHERE id=1)=1
+       AND ${CATALOG_EVIDENCE_CHANGED}`
+  )
+    .bind(row.user_id, row.album_id)
+    .run();
+  if (admitted.meta.changes) await dispatchListeningChecks(env);
 }
 export async function finishCheck(
   env: ArtworkEnv,

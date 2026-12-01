@@ -68,7 +68,7 @@ interface SelectedAlbum {
  * Albums whose active disc artwork is accepted. Clients show the others on a
  * generic disc until their art is accepted.
  */
-async function albumsWithArtwork(
+export async function albumsWithArtwork(
   db: Database,
   userId: number
 ): Promise<Set<number>> {
