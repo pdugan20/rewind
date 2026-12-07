@@ -215,6 +215,12 @@ describe('play-triggered admission', () => {
   });
 });
 describe('listening sync integration', () => {
+  beforeEach(() => {
+    // New untagged artists trigger an Apple Books lookup; keep it offline.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ resultCount: 0, results: [] })
+    );
+  });
   const client = (failSecondPage = false) => {
     // Repeated fetches represent the same upstream play, even across a second boundary.
     const eventTimestamp = String(Math.floor(Date.now() / 1000));

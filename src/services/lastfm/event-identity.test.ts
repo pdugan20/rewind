@@ -1,4 +1,12 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterEach,
+  vi,
+} from 'vitest';
 import { env, SELF } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { createDb, type Database } from '../../db/client.js';
@@ -25,6 +33,11 @@ describe('event album identity', () => {
   let db: Database;
   beforeAll(setupTestDb);
   beforeEach(async () => {
+    // New untagged artists trigger an Apple Books lookup; keep it offline.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ resultCount: 0, results: [] }))
+    );
     db = createDb(env.DB);
     for (const table of [
       'lastfm_album_attribution_audit',
@@ -47,6 +60,9 @@ describe('event album identity', () => {
       "UPDATE cd_artwork_control SET enabled=1,enroll_since='2020-01-01T00:00:00Z' WHERE id=1"
     ).run();
     await loadFilters(db);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
   const raw = (album: string, time: number) => ({
     artist: { mbid: '', '#text': 'Synthetic' },
