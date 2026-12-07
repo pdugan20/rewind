@@ -414,7 +414,7 @@ export async function enrichBatch(
  * iTunes song result, or because they have no tracks in the DB at all
  * (e.g. imported via the Last.fm top-artists list with no scrobbled tracks).
  */
-async function searchItunesArtist(
+export async function searchItunesArtist(
   artistName: string
 ): Promise<ArtistSearchResult> {
   const term = cleanArtistName(artistName);
