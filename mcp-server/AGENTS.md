@@ -6,8 +6,8 @@ repository-wide conventions.
 
 ## Node and npm support
 
-- The published package supports Node 22 and 24 (`engines: >=22.0.0`), and CI builds and
-  tests on both. The root Worker supports only Node 24, so don't use APIs or syntax here that
+- The published package supports Node 22, 24 and 26 (`engines: >=22.0.0`), and CI builds and
+  tests on all three. The root Worker's tooling uses only Node 26, so don't use APIs or syntax here that
   Node 22 lacks, and don't raise this package's `engines` floor as part of a root change.
 - CI pins npm 11.5.2 for both packages. Install with `npm ci` inside `mcp-server/`; it has its
   own lockfile.
