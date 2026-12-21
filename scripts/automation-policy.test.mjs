@@ -232,7 +232,7 @@ function validateInstallOrdering(name, document, problems) {
     const nodeInput = isMcp
       ? {
           key: 'node-version',
-          value: jobId === 'build' ? '${{ matrix.node-version }}' : '24.19.0',
+          value: jobId === 'build' ? '${{ matrix.node-version }}' : '26.15.1',
         }
       : { key: 'node-version-file', value: '.nvmrc' };
     for (let index = 0; index < steps.length; index += 1) {
@@ -1409,11 +1409,11 @@ function validateTrustedBoundaries(workflows, sources, problems) {
 function validatePackages(rootPackage, mcpPackage, problems) {
   if (
     !sameObject(rootPackage.engines, {
-      node: '>=24.19.0 <25',
+      node: '>=26.15.1 <27',
       npm: '11.5.2',
     })
   ) {
-    problems.push('root engines must pin Node 24.19 and npm 11.5.2');
+    problems.push('root engines must pin Node 26.15 and npm 11.5.2');
   }
   if (rootPackage.packageManager !== 'npm@11.5.2')
     problems.push('root packageManager must pin npm 11.5.2');

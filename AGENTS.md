@@ -11,7 +11,7 @@ Personal data aggregation service. Syncs data from Strava, Last.fm, Discogs, Ple
 **Read the nested guide before editing in its directory.** Claude loads it automatically when it
 reads a file there; Codex loads it only when started inside that directory.
 
-- [`mcp-server/AGENTS.md`](mcp-server/AGENTS.md): the MCP package's Node 22 and 24 support,
+- [`mcp-server/AGENTS.md`](mcp-server/AGENTS.md): the MCP package's Node 22, 24 and 26 support,
   its commands, manifest and docs regeneration, and release-please versioning.
 
 ## Development Commands
