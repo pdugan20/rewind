@@ -1700,7 +1700,11 @@ function validateRenovate(document, problems) {
     {
       description: 'Security-sensitive packages require manual review',
       matchManagers: ['npm'],
-      matchPackageNames: ['@cloudflare/workers-oauth-provider'],
+      matchPackageNames: [
+        '@cloudflare/workers-oauth-provider',
+        '@modelcontextprotocol/sdk',
+        'hono',
+      ],
       dependencyDashboardApproval: true,
       automerge: false,
     },
