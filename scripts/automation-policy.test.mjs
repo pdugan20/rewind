@@ -275,6 +275,7 @@ function validateCi(document, problems) {
   const required = {
     lint: 'Lint',
     test: 'Test',
+    'cd-artwork': 'CD Artwork',
     docs: 'Docs Links',
     build: 'Build',
     security: 'Security',
@@ -366,6 +367,24 @@ function validateCi(document, problems) {
       problems.push(`Docs must run without bypass: ${command}`);
     }
   }
+  for (const [id, command] of [
+    ['cd-artwork', 'npm run test:cd-artwork:worker'],
+    ['test', 'npm run test:cd-artwork:node'],
+  ]) {
+    const job = document.jobs?.[id];
+    const steps = (job?.steps ?? []).filter(
+      (step) => stepRun(step) === command
+    );
+    if (
+      steps.length !== 1 ||
+      steps[0]?.if !== undefined ||
+      steps[0]?.['continue-on-error'] !== undefined ||
+      job?.if !== undefined ||
+      job?.['continue-on-error'] !== undefined
+    ) {
+      problems.push(`CI must run without bypass: ${command}`);
+    }
+  }
   const lintCommands = (document.jobs?.lint?.steps ?? [])
     .map(stepRun)
     .join('\n');
@@ -448,6 +467,7 @@ function validateGate(gate, problems, workflowDefaults) {
   const requiredNeeds = [
     'lint',
     'test',
+    'cd-artwork',
     'docs',
     'build',
     'security',
@@ -479,6 +499,7 @@ function validateGate(gate, problems, workflowDefaults) {
   const expectedCommands = [
     'test "${{ needs.lint.result }}" = "success" || exit 1',
     'test "${{ needs.test.result }}" = "success" || exit 1',
+    'test "${{ needs.cd-artwork.result }}" = "success" || exit 1',
     'test "${{ needs.docs.result }}" = "success" || exit 1',
     'test "${{ needs.build.result }}" = "success" || exit 1',
     'test "${{ needs.security.result }}" = "success" || exit 1',
@@ -2723,6 +2744,32 @@ test('rejects shortened or later Renovate release-age overrides', () => {
   );
 });
 
+test('rejects a bypassed CD artwork check', () => {
+  const command = 'npm run test:cd-artwork:worker';
+  const problem = `CI must run without bypass: ${command}`;
+  for (const mutate of [
+    () => {},
+    (job) => {
+      job.steps = job.steps.filter((step) => step.run !== command);
+    },
+    (job) => {
+      job.steps.find((step) => step.run === command)['continue-on-error'] =
+        true;
+    },
+    (job) => {
+      job.if = "github.event_name == 'push'";
+    },
+  ]) {
+    const ci = parseYaml(
+      readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8')
+    );
+    mutate(ci.jobs['cd-artwork']);
+    const problems = [];
+    validateCi(ci, problems);
+    assert.equal(problems.includes(problem), mutate.length > 0);
+  }
+});
+
 test('rejects a non-enforcing aggregate gate', () => {
   const problems = [];
   validateGate(
@@ -3086,7 +3133,9 @@ test('artwork deployment preserves CI, migrations, provider ordering and checkpo
     readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')
   );
   assert.ok(
-    ci.jobs.test.steps.some((step) => step.run === 'npm run test:cd-artwork')
+    ci.jobs['cd-artwork'].steps.some(
+      (step) => step.run === 'npm run test:cd-artwork:worker'
+    )
   );
   assert.ok(
     ci.jobs.build.steps.some((step) => step.run === 'npm run build:cd-artwork')
