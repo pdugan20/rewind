@@ -43,6 +43,10 @@ const ACTION_PINS = new Map([
     'pdugan20/.github/.github/workflows/hygiene.yml',
     'pdugan20/.github/.github/workflows/hygiene.yml@3cf271c5735636662bfeebd8d664d26435c5dce9 # v1.1.0',
   ],
+  [
+    'pdugan20/.github/actions/schedule-watch',
+    'pdugan20/.github/actions/schedule-watch@28d9633619de37bbf1f9e3218b9b4e010958d57e # v1.2.0',
+  ],
   ['actions/checkout', `${CHECKOUT} # v7`],
   ['actions/setup-node', `${SETUP_NODE} # v7`],
   ['actions/dependency-review-action', `${DEPENDENCY_REVIEW} # v5.0.0`],
@@ -176,6 +180,7 @@ function validatePermissions(name, document, problems) {
     'pr-lint.yml': { 'pull-requests': 'read' },
     'release-please.yml': { contents: 'read' },
     'hygiene.yml': { contents: 'read' },
+    'schedule-watch.yml': { contents: 'read' },
     'security-exceptions.yml': {
       contents: 'read',
       'vulnerability-alerts': 'read',
@@ -193,7 +198,9 @@ function validatePermissions(name, document, problems) {
         ? { contents: 'read', 'id-token': 'write' }
         : name === 'release-please.yml' && jobId === 'release-please'
           ? { contents: 'write', 'pull-requests': 'write' }
-          : null;
+          : name === 'schedule-watch.yml' && jobId === 'watch'
+            ? { actions: 'read', contents: 'read', issues: 'write' }
+            : null;
     if (!expected || !sameObject(permissionMap(job.permissions), expected)) {
       problems.push(`${name}:${jobId} has an unapproved job permission map`);
     }
@@ -1843,6 +1850,7 @@ function validateRepository(root) {
     'mcp-server.yml',
     'pr-lint.yml',
     'release-please.yml',
+    'schedule-watch.yml',
     'security-exceptions.yml',
   ];
   if (!sameObject(names, expectedNames)) {
