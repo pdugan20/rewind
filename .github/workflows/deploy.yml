@@ -75,7 +75,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           package-manager-cache: false
-          node-version: '22.18.0'
+          node-version: '26.15.1'
 
       - name: Download exact triggering-run range
         if: github.event_name == 'workflow_run'
@@ -380,7 +380,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           package-manager-cache: false
-          node-version: '22.18.0'
+          node-version: '26.15.1'
 
       - name: Write successful Deploy checkpoint
         env:

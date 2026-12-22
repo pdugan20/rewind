@@ -43,6 +43,10 @@ const ACTION_PINS = new Map([
     'pdugan20/.github/.github/workflows/hygiene.yml',
     'pdugan20/.github/.github/workflows/hygiene.yml@3cf271c5735636662bfeebd8d664d26435c5dce9 # v1.1.0',
   ],
+  [
+    'pdugan20/.github/actions/schedule-watch',
+    'pdugan20/.github/actions/schedule-watch@28d9633619de37bbf1f9e3218b9b4e010958d57e # v1.2.0',
+  ],
   ['actions/checkout', `${CHECKOUT} # v7`],
   ['actions/setup-node', `${SETUP_NODE} # v7`],
   ['actions/dependency-review-action', `${DEPENDENCY_REVIEW} # v5.0.0`],
@@ -176,6 +180,7 @@ function validatePermissions(name, document, problems) {
     'pr-lint.yml': { 'pull-requests': 'read' },
     'release-please.yml': { contents: 'read' },
     'hygiene.yml': { contents: 'read' },
+    'schedule-watch.yml': { contents: 'read' },
     'security-exceptions.yml': {
       contents: 'read',
       'vulnerability-alerts': 'read',
@@ -193,7 +198,9 @@ function validatePermissions(name, document, problems) {
         ? { contents: 'read', 'id-token': 'write' }
         : name === 'release-please.yml' && jobId === 'release-please'
           ? { contents: 'write', 'pull-requests': 'write' }
-          : null;
+          : name === 'schedule-watch.yml' && jobId === 'watch'
+            ? { actions: 'read', contents: 'read', issues: 'write' }
+            : null;
     if (!expected || !sameObject(permissionMap(job.permissions), expected)) {
       problems.push(`${name}:${jobId} has an unapproved job permission map`);
     }
@@ -225,7 +232,7 @@ function validateInstallOrdering(name, document, problems) {
     const nodeInput = isMcp
       ? {
           key: 'node-version',
-          value: jobId === 'build' ? '${{ matrix.node-version }}' : '24.19.0',
+          value: jobId === 'build' ? '${{ matrix.node-version }}' : '26.15.1',
         }
       : { key: 'node-version-file', value: '.nvmrc' };
     for (let index = 0; index < steps.length; index += 1) {
@@ -268,6 +275,7 @@ function validateCi(document, problems) {
   const required = {
     lint: 'Lint',
     test: 'Test',
+    'cd-artwork': 'CD Artwork',
     docs: 'Docs Links',
     build: 'Build',
     security: 'Security',
@@ -359,6 +367,24 @@ function validateCi(document, problems) {
       problems.push(`Docs must run without bypass: ${command}`);
     }
   }
+  for (const [id, command] of [
+    ['cd-artwork', 'npm run test:cd-artwork:worker'],
+    ['test', 'npm run test:cd-artwork:node'],
+  ]) {
+    const job = document.jobs?.[id];
+    const steps = (job?.steps ?? []).filter(
+      (step) => stepRun(step) === command
+    );
+    if (
+      steps.length !== 1 ||
+      steps[0]?.if !== undefined ||
+      steps[0]?.['continue-on-error'] !== undefined ||
+      job?.if !== undefined ||
+      job?.['continue-on-error'] !== undefined
+    ) {
+      problems.push(`CI must run without bypass: ${command}`);
+    }
+  }
   const lintCommands = (document.jobs?.lint?.steps ?? [])
     .map(stepRun)
     .join('\n');
@@ -441,6 +467,7 @@ function validateGate(gate, problems, workflowDefaults) {
   const requiredNeeds = [
     'lint',
     'test',
+    'cd-artwork',
     'docs',
     'build',
     'security',
@@ -472,6 +499,7 @@ function validateGate(gate, problems, workflowDefaults) {
   const expectedCommands = [
     'test "${{ needs.lint.result }}" = "success" || exit 1',
     'test "${{ needs.test.result }}" = "success" || exit 1',
+    'test "${{ needs.cd-artwork.result }}" = "success" || exit 1',
     'test "${{ needs.docs.result }}" = "success" || exit 1',
     'test "${{ needs.build.result }}" = "success" || exit 1',
     'test "${{ needs.security.result }}" = "success" || exit 1',
@@ -1402,11 +1430,11 @@ function validateTrustedBoundaries(workflows, sources, problems) {
 function validatePackages(rootPackage, mcpPackage, problems) {
   if (
     !sameObject(rootPackage.engines, {
-      node: '>=24.19.0 <25',
+      node: '>=26.15.1 <27',
       npm: '11.5.2',
     })
   ) {
-    problems.push('root engines must pin Node 24.19 and npm 11.5.2');
+    problems.push('root engines must pin Node 26.15 and npm 11.5.2');
   }
   if (rootPackage.packageManager !== 'npm@11.5.2')
     problems.push('root packageManager must pin npm 11.5.2');
@@ -1582,6 +1610,8 @@ function validateRenovate(document, problems) {
     'Root and MCP stable development non-major updates',
     'Root security overrides require exception handling',
     'Exact automation contracts require exception handling',
+    'Packages with platform-specific lockfile entries require manual review',
+    'Security-sensitive packages require manual review',
     'Pre-1.0 minor updates require exception handling',
     'All major updates require exception handling',
     'Pin, digest, and lockfile updates require exception handling',
@@ -1647,6 +1677,35 @@ function validateRenovate(document, problems) {
       matchManagers: ['npm'],
       matchFileNames: ['package.json'],
       matchPackageNames: ['claude-code-lint', 'mint', 'tsx', 'yaml'],
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description:
+        'Packages with platform-specific lockfile entries require manual review',
+      matchManagers: ['npm'],
+      matchPackageNames: [
+        '@cloudflare/vitest-pool-workers',
+        '@stoplight/spectral-cli',
+        'drizzle-kit',
+        'knip',
+        'typescript',
+        'vite',
+        'vitest',
+        'wrangler',
+      ],
+      matchUpdateTypes: ['patch', 'minor'],
+      dependencyDashboardApproval: true,
+      automerge: false,
+    },
+    {
+      description: 'Security-sensitive packages require manual review',
+      matchManagers: ['npm'],
+      matchPackageNames: [
+        '@cloudflare/workers-oauth-provider',
+        '@modelcontextprotocol/sdk',
+        'hono',
+      ],
       dependencyDashboardApproval: true,
       automerge: false,
     },
@@ -1843,6 +1902,7 @@ function validateRepository(root) {
     'mcp-server.yml',
     'pr-lint.yml',
     'release-please.yml',
+    'schedule-watch.yml',
     'security-exceptions.yml',
   ];
   if (!sameObject(names, expectedNames)) {
@@ -2715,6 +2775,32 @@ test('rejects shortened or later Renovate release-age overrides', () => {
   );
 });
 
+test('rejects a bypassed CD artwork check', () => {
+  const command = 'npm run test:cd-artwork:worker';
+  const problem = `CI must run without bypass: ${command}`;
+  for (const mutate of [
+    () => {},
+    (job) => {
+      job.steps = job.steps.filter((step) => step.run !== command);
+    },
+    (job) => {
+      job.steps.find((step) => step.run === command)['continue-on-error'] =
+        true;
+    },
+    (job) => {
+      job.if = "github.event_name == 'push'";
+    },
+  ]) {
+    const ci = parseYaml(
+      readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8')
+    );
+    mutate(ci.jobs['cd-artwork']);
+    const problems = [];
+    validateCi(ci, problems);
+    assert.equal(problems.includes(problem), mutate.length > 0);
+  }
+});
+
 test('rejects a non-enforcing aggregate gate', () => {
   const problems = [];
   validateGate(
@@ -3078,7 +3164,9 @@ test('artwork deployment preserves CI, migrations, provider ordering and checkpo
     readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')
   );
   assert.ok(
-    ci.jobs.test.steps.some((step) => step.run === 'npm run test:cd-artwork')
+    ci.jobs['cd-artwork'].steps.some(
+      (step) => step.run === 'npm run test:cd-artwork:worker'
+    )
   );
   assert.ok(
     ci.jobs.build.steps.some((step) => step.run === 'npm run build:cd-artwork')

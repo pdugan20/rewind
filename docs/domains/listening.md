@@ -139,6 +139,9 @@ Artist-scoped exact matches:
 - Artist list: Stephen King, Thomas Pynchon, Hunter S. Thompson, Andy Weir, etc.
 - Track patterns: `libby--open-` (Libby app tracks)
 - Regex patterns: `- Part \d+`, `- Track \d+`, `- \d{2,3}$`, trailing ` (\d+)`
+- Numbered Prologue/Plex files: a `006 - ` or `(03 of 21) - ` counter followed by the album title
+- Last.fm tags: new artists tagged audiobook, spoken word, literature, fiction and similar
+- Apple catalog: a new artist with no Last.fm tags is filtered when the played album matches an Apple Books audiobook title and Apple Music lists no artist by that name. This catches single-file audiobooks scrobbled as one track named after the book. Lookup failures admit the play.
 
 ### Filtering Strategy
 

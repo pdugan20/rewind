@@ -78,6 +78,34 @@
       "automerge": false
     },
     {
+      "description": "Packages with platform-specific lockfile entries require manual review",
+      "matchManagers": ["npm"],
+      "matchPackageNames": [
+        "@cloudflare/vitest-pool-workers",
+        "@stoplight/spectral-cli",
+        "drizzle-kit",
+        "knip",
+        "typescript",
+        "vite",
+        "vitest",
+        "wrangler"
+      ],
+      "matchUpdateTypes": ["patch", "minor"],
+      "dependencyDashboardApproval": true,
+      "automerge": false
+    },
+    {
+      "description": "Security-sensitive packages require manual review",
+      "matchManagers": ["npm"],
+      "matchPackageNames": [
+        "@cloudflare/workers-oauth-provider",
+        "@modelcontextprotocol/sdk",
+        "hono"
+      ],
+      "dependencyDashboardApproval": true,
+      "automerge": false
+    },
+    {
       "description": "Pre-1.0 minor updates require exception handling",
       "matchCurrentVersion": "/^0\\./",
       "matchUpdateTypes": ["minor", "major"],

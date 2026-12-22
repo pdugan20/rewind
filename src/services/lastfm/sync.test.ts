@@ -1,4 +1,12 @@
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterEach,
+  vi,
+} from 'vitest';
 import { env } from 'cloudflare:test';
 import { createDb, type Database } from '../../db/client.js';
 import {
@@ -33,11 +41,58 @@ describe('syncListening', () => {
 describe('syncRecentScrobbles audiobook filtering', () => {
   let db: Database;
 
+  // Answers iTunes searches by entity: audiobook titles, then music artists.
+  function stubAppleCatalog(catalog: {
+    audiobooks?: string[];
+    musicArtists?: string[];
+  }) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) => {
+        const entity = new URL(input).searchParams.get('entity');
+        const results =
+          entity === 'audiobook'
+            ? (catalog.audiobooks ?? []).map((collectionName) => ({
+                collectionName,
+              }))
+            : (catalog.musicArtists ?? []).map((artistName, index) => ({
+                artistId: index + 1,
+                artistName,
+                artistLinkUrl: 'https://music.apple.com/artist',
+              }));
+        return Response.json({ resultCount: results.length, results });
+      })
+    );
+  }
+
+  function singleFileBookClient() {
+    return {
+      getRecentTracks: async () => ({
+        recenttracks: {
+          track: [
+            {
+              artist: { mbid: '', '#text': 'Book Narrator' },
+              name: 'A Long Book',
+              mbid: '',
+              album: { mbid: '', '#text': 'A Long Book' },
+              url: 'https://last.fm/test/long-book',
+              date: { uts: '1786225450', '#text': '8 Aug 2026' },
+              image: [],
+            },
+          ],
+          '@attr': { totalPages: '1' },
+        },
+      }),
+      getArtistTopTags: async () => ({ toptags: { tag: [] } }),
+    } as unknown as LastfmClient;
+  }
+
   beforeAll(async () => {
     await setupTestDb();
   });
 
   beforeEach(async () => {
+    stubAppleCatalog({});
     db = createDb(env.DB);
     await db.delete(syncRuns);
     await db.delete(lastfmUserStats);
@@ -47,6 +102,39 @@ describe('syncRecentScrobbles audiobook filtering', () => {
     await db.delete(lastfmAlbums);
     await db.delete(lastfmArtists);
     await loadFilters(db);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('rejects a single-file audiobook credited to an untagged name', async () => {
+    stubAppleCatalog({
+      audiobooks: ['A Long Book: The Untold Story (Unabridged)'],
+    });
+
+    const result = await syncRecentScrobbles(db, singleFileBookClient());
+    const [artist] = await db.select().from(lastfmArtists);
+    const scrobbles = await db.select().from(lastfmScrobbles);
+
+    expect(artist.isFiltered).toBe(1);
+    expect(scrobbles).toHaveLength(0);
+    expect(result.count).toBe(0);
+    expect(result.newArtists.size).toBe(0);
+    expect(result.newAlbums.size).toBe(0);
+  });
+
+  it('admits a record that shares a book title when Apple Music lists the artist', async () => {
+    stubAppleCatalog({
+      audiobooks: ['A Long Book (Unabridged)'],
+      musicArtists: ['Book Narrator'],
+    });
+
+    const result = await syncRecentScrobbles(db, singleFileBookClient());
+    const [artist] = await db.select().from(lastfmArtists);
+
+    expect(artist.isFiltered).toBe(0);
+    expect(result.count).toBe(1);
   });
 
   it('rejects Prologue audiobook history and advances the cursor past it', async () => {

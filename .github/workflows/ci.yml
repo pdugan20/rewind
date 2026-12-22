@@ -80,8 +80,34 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Verify CD artwork pipeline
-        run: npm run test:cd-artwork
+      - name: Verify CD artwork scripts
+        run: npm run test:cd-artwork:node
+
+  # The CD artwork Worker tests take longer than every other test together, so
+  # they run beside them.
+  cd-artwork:
+    name: CD Artwork
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+
+      - name: Install npm 11.5.2
+        run: npm install --global npm@11.5.2
+
+      - name: Verify npm version
+        run: test "$(npm --version)" = "11.5.2"
+
+      - run: npm ci
+
+      - name: Verify CD artwork Worker
+        run: npm run test:cd-artwork:worker
 
   docs:
     name: Docs Links
@@ -199,12 +225,13 @@ jobs:
     name: CI Gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [lint, test, docs, build, security, dependency-review]
+    needs: [lint, test, cd-artwork, docs, build, security, dependency-review]
     steps:
       - name: Require every diagnostic job
         run: |
           test "${{ needs.lint.result }}" = "success" || exit 1
           test "${{ needs.test.result }}" = "success" || exit 1
+          test "${{ needs.cd-artwork.result }}" = "success" || exit 1
           test "${{ needs.docs.result }}" = "success" || exit 1
           test "${{ needs.build.result }}" = "success" || exit 1
           test "${{ needs.security.result }}" = "success" || exit 1
@@ -234,7 +261,7 @@ jobs:
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: '22.18.0'
+          node-version: '26.15.1'
 
       - name: Write exact push range
         env:
