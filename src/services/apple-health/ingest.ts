@@ -308,7 +308,6 @@ export async function ingestHealthBatch(
         changedYears.add(new Date(row.startDateLocal).getUTCFullYear());
         deletedActivityIds.add(row.stravaId);
         const feedSourceId = HEALTH_SOURCE + ':' + row.sourceId;
-        summaries.delete(row.stravaId);
         await db.run(
           sql`DELETE FROM search_index WHERE domain = 'running' AND entity_type = 'activity' AND entity_id = ${String(row.stravaId)}`
         );
@@ -353,6 +352,7 @@ export async function ingestHealthBatch(
     const feedItems: FeedItem[] = [];
     const searchItems: SearchItem[] = [];
     for (const [id, item] of summaries) {
+      if (deletedActivityIds.has(id)) continue;
       const { title, subtitle, occurredAt } = item;
       searchItems.push({
         domain: 'running',
