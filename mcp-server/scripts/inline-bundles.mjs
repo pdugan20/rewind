@@ -16,7 +16,15 @@
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
 import { viteSingleFile } from 'vite-plugin-singlefile';
-import ts from 'typescript';
+import {
+  isIdentifier,
+  isNoSubstitutionTemplateLiteral,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isStringLiteral,
+  isVariableStatement,
+} from 'typescript/ast';
+import { API } from 'typescript/sync';
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -154,43 +162,44 @@ parts.push('');
 
 if (checkOnly) {
   const source = readFileSync(outFile, 'utf8');
-  const sourceFile = ts.createSourceFile(
-    outFile,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS
-  );
-  if (sourceFile.parseDiagnostics.length > 0) {
+  const ts = new API({ cwd: root });
+  const { diagnostics } = ts.transpileModule(source, {
+    fileName: outFile,
+    reportDiagnostics: true,
+  });
+  if (diagnostics?.length > 0) {
     console.error(
       '[build:web] Committed bundle source is not valid TypeScript.'
     );
     process.exit(1);
   }
+  const { sourceFile } = ts.createSourceFile(outFile, source);
+  const isStringLiteralLike = (node) =>
+    isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node);
 
   const actualBundles = new Map();
   const actualManifest = new Map();
   for (const statement of sourceFile.statements) {
-    if (!ts.isVariableStatement(statement)) continue;
+    if (!isVariableStatement(statement)) continue;
     for (const declaration of statement.declarationList.declarations) {
-      if (!ts.isIdentifier(declaration.name) || !declaration.initializer) {
+      if (!isIdentifier(declaration.name) || !declaration.initializer) {
         continue;
       }
       if (
         declaration.name.text.endsWith('_HTML') &&
-        ts.isStringLiteralLike(declaration.initializer)
+        isStringLiteralLike(declaration.initializer)
       ) {
         actualBundles.set(declaration.name.text, declaration.initializer.text);
       }
       if (
         declaration.name.text === 'UI_BUNDLES' &&
-        ts.isObjectLiteralExpression(declaration.initializer)
+        isObjectLiteralExpression(declaration.initializer)
       ) {
         for (const property of declaration.initializer.properties) {
           if (
-            ts.isPropertyAssignment(property) &&
-            ts.isStringLiteralLike(property.name) &&
-            ts.isIdentifier(property.initializer)
+            isPropertyAssignment(property) &&
+            isStringLiteralLike(property.name) &&
+            isIdentifier(property.initializer)
           ) {
             actualManifest.set(property.name.text, property.initializer.text);
           }
@@ -198,6 +207,7 @@ if (checkOnly) {
       }
     }
   }
+  ts.close();
 
   const expectedBundles = new Map(
     manifest.map(({ file, name }) => [
