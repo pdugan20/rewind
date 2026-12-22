@@ -29,6 +29,7 @@ import { cleanArtistName } from '../images/sources/utils.js';
 import { scrobbleAlbumId } from '../../lib/scrobble-album.js';
 import { resolveGenre } from './genres.js';
 import { findArtistByName } from './artist-identity.js';
+import { isAppleBooksAudiobook } from '../itunes/audiobook.js';
 
 // Exported so the album-attribution-repair test suite can assert the
 // MBID-first lookup behavior — anchors the canonical Various Artists
@@ -132,6 +133,14 @@ export async function upsertAlbum(
         .set({
           mbid: sql`COALESCE(${lastfmAlbums.mbid}, ${mbid})`,
           identityConflict: sql`CASE WHEN ${lastfmAlbums.mbid} IS NOT NULL AND ${lastfmAlbums.mbid} != ${mbid} THEN 1 ELSE ${lastfmAlbums.identityConflict} END`,
+          // The release that raised the conflict waits for comparison. A third
+          // release clears it, as does a MusicBrainz verdict of two release
+          // groups (album-conflicts.ts): either way the hold stays for an admin.
+          conflictingMbid: sql`CASE
+            WHEN ${lastfmAlbums.mbid} IS NULL OR ${lastfmAlbums.mbid} = ${mbid} THEN ${lastfmAlbums.conflictingMbid}
+            WHEN ${lastfmAlbums.identityConflict} = 0 THEN ${mbid}
+            WHEN ${lastfmAlbums.conflictingMbid} = ${mbid} THEN ${lastfmAlbums.conflictingMbid}
+            ELSE NULL END`,
           updatedAt: new Date().toISOString(),
         })
         .where(
@@ -607,8 +616,9 @@ export async function syncRecentScrobbles(
         );
 
         // Tag new artists with genres from Last.fm
-        let tagFiltered = false;
+        let audiobookDetected = false;
         if (artist.isNew) {
+          let hasTags = false;
           try {
             const tagResponse = await client.getArtistTopTags(track.artistName);
             const rawTags = tagResponse.toptags.tag.map((t) => ({
@@ -616,27 +626,38 @@ export async function syncRecentScrobbles(
               count: t.count,
             }));
             const { genre, normalizedTags } = resolveGenre(rawTags);
+            hasTags = rawTags.length > 0;
 
             // Auto-detect audiobook artists from Last.fm tags
-            tagFiltered = hasAudiobookTags(rawTags);
+            audiobookDetected = hasAudiobookTags(rawTags);
 
             await db
               .update(lastfmArtists)
               .set({
                 tags: JSON.stringify(normalizedTags),
                 genre,
-                ...(tagFiltered ? { isFiltered: 1 } : {}),
+                ...(audiobookDetected ? { isFiltered: 1 } : {}),
               })
               .where(eq(lastfmArtists.id, artist.id));
           } catch {
             // Non-fatal -- artist still gets created, tags can be backfilled later
+          }
+
+          // A single-file audiobook credited to an untagged name looks like
+          // a one-track album. Ask Apple's catalog before admitting it.
+          if (!audiobookDetected && !hasTags && track.albumName) {
+            audiobookDetected = await isAppleBooksAudiobook(
+              track.artistName,
+              track.albumName
+            );
           }
         }
 
         // Tag lookups can fail for author/narrator composite names. Fall back
         // to a persisted artist decision and cascade it so every stored
         // listening endpoint observes the same filter state.
-        const shouldCascadeAudiobookFilter = artist.isFiltered || tagFiltered;
+        const shouldCascadeAudiobookFilter =
+          artist.isFiltered || audiobookDetected;
         if (shouldCascadeAudiobookFilter) {
           await cascadeAudiobookFilter(artist.id);
           filteredItem = true;

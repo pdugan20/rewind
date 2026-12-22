@@ -93,6 +93,45 @@ const read = async (id: number) =>
   (await db.select().from(lastfmAlbums).where(eq(lastfmAlbums.id, id)))[0];
 
 describe('linkShelfAlbums', () => {
+  it('retries during the cooldown once a song not yet tried is played, but not for a repeat', async () => {
+    const checkedAt = new Date(Date.now() - 60000).toISOString();
+    const album = await seed({ catalogLinkCheckedAt: checkedAt });
+    const [tried] = await db.select().from(lastfmTracks);
+    const play = (trackId: number, at: string) =>
+      db.insert(lastfmScrobbles).values({
+        trackId,
+        albumId: album.id,
+        albumRecorded: 1,
+        scrobbledAt: at,
+        createdAt: at,
+      });
+    await play(tried.id, new Date(Date.now() - 120000).toISOString());
+    await play(tried.id, new Date().toISOString());
+    const fetcher = catalogWith(
+      catalogAlbum('1440941951', 'Collide With The Sky', 'Pierce the Veil')
+    );
+    vi.stubGlobal('fetch', fetcher);
+    expect(await linkShelfAlbums(db, 'token', [album.id])).toEqual({
+      checked: 0,
+      linked: 0,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    const [next] = await db
+      .insert(lastfmTracks)
+      .values({
+        name: 'A Match Into Water',
+        artistId: album.artistId,
+        albumId: album.id,
+      })
+      .returning();
+    await play(next.id, new Date().toISOString());
+    expect(await linkShelfAlbums(db, 'token', [album.id])).toEqual({
+      checked: 1,
+      linked: 1,
+    });
+    expect((await read(album.id)).appleMusicId).toBe(1440941951);
+  });
+
   it('leaves an existing URL-only catalog selection untouched', async () => {
     const album = await seed();
     const url = 'https://music.apple.com/us/album/existing/123';
@@ -456,13 +495,22 @@ describe('linkRecentAlbums', () => {
   });
 
   it('skips cooldowns, pins, linked rows, filters, conflicts and other owners', async () => {
+    // Played before the last check: no song the matcher has not tried.
+    const before = { scrobbledAt: daysAgo(0.5), createdAt: daysAgo(0.5) };
     const rows = await Promise.all([
-      recentAlbum('cooldown', { catalogLinkCheckedAt: daysAgo(0.25) }),
+      recentAlbum(
+        'cooldown',
+        { catalogLinkCheckedAt: daysAgo(0.25) },
+        {},
+        before
+      ),
       recentAlbum('pinned', { appleMusicPinned: 1 }),
-      recentAlbum('linked', {
-        appleMusicId: 99,
-        catalogLinkCheckedAt: daysAgo(0.25),
-      }),
+      recentAlbum(
+        'linked',
+        { appleMusicId: 99, catalogLinkCheckedAt: daysAgo(0.25) },
+        {},
+        before
+      ),
       recentAlbum('filtered', { isFiltered: 1 }),
       recentAlbum('conflict', { identityConflict: 1 }),
       recentAlbum('artist-filtered', {}, { isFiltered: 1 }),

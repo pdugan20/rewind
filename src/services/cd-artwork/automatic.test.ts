@@ -8,7 +8,11 @@ import {
 import { beforeAll, beforeEach, afterEach, it, expect, vi } from 'vitest';
 import type { ArtworkEnv, Job } from './types.js';
 import { now, sha256 } from './types.js';
-import { artworkApp, CdArtworkWorkflow } from '../../cd-artwork-worker.js';
+import {
+  artworkApp,
+  CdArtworkWorkflow,
+  CdDiscoveryWorkflow,
+} from '../../cd-artwork-worker.js';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import { createTestApiKey } from '../../test-helpers.js';
 import { clearAuthCache } from '../../lib/auth.js';
@@ -79,6 +83,7 @@ const lookup = {
       collectionId: 123,
       collectionName: 'Synthetic album',
       artistName: 'Synthetic artist',
+      trackCount: 1,
       artworkUrl100: 'https://is1-ssl.mzstatic.com/synthetic/100x100bb.jpg',
     },
     {
@@ -94,6 +99,7 @@ const appleAlbum = {
   attributes: {
     name: 'Synthetic album',
     artistName: 'Synthetic artist',
+    trackCount: 1,
     artwork: { url: 'https://is1-ssl.mzstatic.com/synthetic/{w}x{h}bb.jpg' },
   },
   relationships: {
@@ -285,6 +291,29 @@ async function selected(retail = false) {
 }
 const withKey = () =>
   ({ ...runtime, OPENAI_API_KEY: 'synthetic-test-key' }) as ArtworkEnv;
+// The image provider's content refusal, as stored on a failed automatic job.
+async function refuse(id: string) {
+  await runtime.DB.prepare(
+    'UPDATE cd_artwork_jobs SET state=\'provider_failed\',error_code=\'provider_http_400\',provenance=json_set(provenance,\'$.providerFailure\',json(\'{"status":400,"code":"moderation_blocked","type":"image_generation_user_error"}\')) WHERE id=?'
+  )
+    .bind(id)
+    .run();
+}
+// Covers verify through iTunes while every MusicBrainz request is unavailable.
+function retailOutage() {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    await runtime.DB.prepare(
+      'UPDATE cd_artwork_control SET provider_next_ms=0 WHERE id=1'
+    ).run();
+    if (String(url).includes('mzstatic.com'))
+      return new Response(new Uint8Array(bytes), {
+        headers: { 'Content-Type': 'image/png' },
+      });
+    return String(url).includes('itunes.apple.com')
+      ? Response.json(lookup)
+      : new Response('', { status: 503 });
+  });
+}
 
 it('a fast generation rejection cannot be overwritten by discovery queue status', async () => {
   providers();
@@ -314,6 +343,110 @@ it('a fast generation rejection cannot be overwritten by discovery queue status'
   ).first<{ discovery_outcome: string; next_check: string }>();
   expect(row?.discovery_outcome).toBe('generation_failed');
   expect(Date.parse(row!.next_check)).toBeLessThan(Date.now() + 2 * 3600000);
+});
+
+it('a rejected cover keeps the one-hour new-listen window after retail retries run out', async () => {
+  await play();
+  const fetcher = retailOutage();
+  const check = (await runtime.DB.prepare(
+    'SELECT id FROM cd_artwork_checks WHERE completed_at IS NULL'
+  ).first<{ id: number }>())!;
+  // The image provider refuses the cover as soon as it is submitted;
+  // MusicBrainz stays unavailable for every retail retry.
+  const create = vi.fn(async ({ id }: { id: string }) => {
+    await refuse(id);
+    await syncGenerationStatus(runtime, id, 1);
+    return {};
+  });
+  const target = {
+    ...runtime,
+    CD_WORKFLOW: { create },
+  } as unknown as ArtworkEnv;
+  const sleep = vi.fn(async (_name: string, _duration: number) => {});
+  const step = {
+    do: async (
+      _name: string,
+      configOrCallback: unknown,
+      callback?: () => Promise<unknown>
+    ) => (callback ?? (configOrCallback as () => Promise<unknown>))(),
+    sleep,
+  } as unknown as WorkflowStep;
+  await CdDiscoveryWorkflow.prototype.run.call(
+    { env: target } as unknown as CdDiscoveryWorkflow,
+    { payload: { checkId: check.id } } as WorkflowEvent<{ checkId: number }>,
+    step
+  );
+  expect(sleep).toHaveBeenCalledTimes(3);
+  expect(create).toHaveBeenCalledOnce();
+  expect(
+    fetcher.mock.calls.some(([u]) => String(u).includes('/images/edits'))
+  ).toBe(false);
+  expect(
+    await runtime.DB.prepare(
+      'SELECT outcome FROM cd_artwork_checks WHERE id=? AND completed_at IS NOT NULL'
+    )
+      .bind(check.id)
+      .first()
+  ).toEqual({ outcome: 'error' });
+  const row = await runtime.DB.prepare(
+    'SELECT next_check FROM cd_artwork_albums WHERE album_id=1 AND user_id=1'
+  ).first<{ next_check: string }>();
+  expect(Date.parse(row!.next_check)).toBeLessThan(Date.now() + 2 * 3600000);
+});
+
+it('a refused cover is not reselected while retail discovery waits on MusicBrainz', async () => {
+  await play();
+  retailOutage();
+  const album = await ownedAlbum(runtime, 1, 1);
+  const cover = await selectAutomaticSource(runtime, 1, 1, album, '', 1);
+  expect(cover.sourceKind).toBe('cover');
+  const { job } = await enqueue(runtime, cover.request, 1, false, {
+    source: cover,
+    expectedActiveJob: null,
+    catalogIdentity: album,
+  });
+  await refuse(job.id);
+  const pending = await selectAutomaticSource(runtime, 1, 1, album, '', 1)
+    .then(() => null)
+    .catch((error: unknown) => error);
+  expect(pending).toMatchObject({
+    code: 'discovery_provider_error',
+    status: 503,
+  });
+  expect((pending as ArtworkError).sourceAttempts).toContainEqual({
+    source: 'cover',
+    outcome: 'unavailable',
+    code: 'artwork_sources_exhausted',
+  });
+});
+
+it('a refused cover exhausts an album with no retail source', async () => {
+  providers();
+  const job = await selected();
+  expect(JSON.parse(job.input).source_kind).toBe('cover');
+  await refuse(job.id);
+  await expect(
+    selectAutomaticSource(runtime, 1, 1, await ownedAlbum(runtime, 1, 1), '', 1)
+  ).rejects.toMatchObject({ code: 'artwork_sources_exhausted', status: 422 });
+});
+
+it('a refused cover stays exhausted when its image CDN serves different bytes', async () => {
+  const fetcher = providers();
+  const job = await selected();
+  await refuse(job.id);
+  // Apple's image CDN can re-encode the same artwork on each download.
+  const original = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (url, init) => {
+    if (!String(url).includes('mzstatic.com')) return original(url, init);
+    const pixels = readPixels(bytes);
+    pixels.data[(100 * 1024 + 100) * 4] ^= 1;
+    return new Response(new Uint8Array(png(pixels)), {
+      headers: { 'Content-Type': 'image/png' },
+    });
+  });
+  await expect(
+    selectAutomaticSource(runtime, 1, 1, await ownedAlbum(runtime, 1, 1), '', 1)
+  ).rejects.toMatchObject({ code: 'artwork_sources_exhausted', status: 422 });
 });
 
 it('the generation Workflow sleeps before known rate-limit retries and reports the final failure', async () => {
@@ -780,7 +913,7 @@ it('authenticated Apple catalog verifies a cover without requiring a CD edition'
     })
   );
 });
-it('recovers a stale stored catalog ID through a unique album, artist and track proof', async () => {
+it('holds a contradictory stored catalog ID even when search offers a matching album', async () => {
   await play();
   const corrected = structuredClone(appleAlbum);
   corrected.id = '789';
@@ -797,14 +930,17 @@ it('recovers a stale stored catalog ID through a unique album, artist and track 
         : { data: [u.includes('/albums/789?') ? corrected : stale] }
     );
   });
-  const result = await verifiedCover(
-    { ...runtime, APPLE_MUSIC_DEVELOPER_TOKEN: 'synthetic-apple-token' },
-    1,
-    1,
-    await ownedAlbum(runtime, 1, 1)
-  );
-  expect(result.discovery.collection_id).toBe('789');
-  expect(result.discovery.observed_track_verified).toBe(true);
+  await expect(
+    verifiedCover(
+      { ...runtime, APPLE_MUSIC_DEVELOPER_TOKEN: 'synthetic-apple-token' },
+      1,
+      1,
+      await ownedAlbum(runtime, 1, 1)
+    )
+  ).rejects.toMatchObject({
+    code: 'cover_identity_unverified',
+    identityEvidence: { reason: 'contradictory_stored_catalog_binding' },
+  });
   expect((await ownedAlbum(runtime, 1, 1)).apple_music_id).toBe(123);
 });
 it('accepts featured song credits while keeping collection artist and track membership checks', async () => {
@@ -1111,7 +1247,7 @@ it.each([
       1,
       await ownedAlbum(runtime, 1, 1)
     );
-    if (['proven', 'unbound', 'bound-undated'].includes(mode))
+    if (!['missing-track', 'changed-lookup'].includes(mode))
       expect((await selected).discovery).toMatchObject({
         collection_id: '123',
         observed_track_verified: true,
@@ -1124,15 +1260,21 @@ it.each([
   }
 );
 
-it('wrong album, track or ambiguous search never schedules paid work', async () => {
+it('fresh catalog identity can disambiguate an incomplete search result without scheduling paid work', async () => {
   providers({ searchAmbiguous: true });
   await play();
   await runtime.DB.exec(
     'UPDATE lastfm_albums SET apple_music_id=NULL WHERE id=1;'
   );
-  await expect(
-    verifiedCover(runtime, 1, 1, await ownedAlbum(runtime, 1, 1))
-  ).rejects.toMatchObject({ code: 'cover_identity_ambiguous' });
+  expect(
+    (await verifiedCover(runtime, 1, 1, await ownedAlbum(runtime, 1, 1)))
+      .discovery.collection_id
+  ).toBe('123');
+  expect(
+    (await runtime.DB.prepare('SELECT COUNT(*) n FROM cd_artwork_jobs').first<{
+      n: number;
+    }>())!.n
+  ).toBe(0);
 });
 it('does not fall back to paid cover generation when the retail provider is unavailable', async () => {
   await play();
@@ -2122,6 +2264,92 @@ it('tries AudioDB after the bounded CAA render retry is exhausted', async () => 
   expect(next.job.source_hash).not.toBe(job.source_hash);
 });
 
+it("inspects the album's own release before lower-ranked editions of its group", async () => {
+  await play();
+  // Last.fm's MBID names the only pressing with a disc scan, and it sorts
+  // after every release the edition search returns.
+  const own = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const others = [1, 2, 3].map(
+    (n) => `0000000${n}-0000-4000-8000-00000000000${n}`
+  );
+  await runtime.DB.prepare('UPDATE lastfm_albums SET mbid=? WHERE id=1')
+    .bind(own)
+    .run();
+  const pressing = (id: string) => ({
+    id,
+    title: 'Synthetic album',
+    status: 'Official',
+    'release-group': { id: GROUP },
+    media: [{ format: 'CD', position: 1 }],
+    'artist-credit': [{ name: 'Synthetic artist' }],
+  });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    await runtime.DB.prepare(
+      'UPDATE cd_artwork_control SET provider_next_ms=0 WHERE id=1'
+    ).run();
+    const u = String(url);
+    if (u.includes('mzstatic.com') || u.endsWith('synthetic.png'))
+      return new Response(new Uint8Array(bytes), {
+        headers: { 'Content-Type': 'image/png' },
+      });
+    if (u.includes('itunes.apple.com')) return Response.json(lookup);
+    if (u.includes('/release/?'))
+      return Response.json({ count: 3, releases: others.map(pressing) });
+    if (u.includes('musicbrainz.org/ws/2/release/')) {
+      const id = u.split('/release/')[1].slice(0, 36);
+      return Response.json(pressing(id));
+    }
+    if (u.includes('coverartarchive.org'))
+      return Response.json({
+        images: u.includes(own)
+          ? [
+              {
+                id: 9,
+                approved: true,
+                types: ['Medium'],
+                image: 'https://coverartarchive.org/synthetic.png',
+              },
+            ]
+          : [],
+      });
+    if (u.includes('theaudiodb.com/api/')) return Response.json({ album: [] });
+    throw new Error(`Unexpected synthetic provider ${u}`);
+  });
+  const source = await selectAutomaticSource(
+    runtime,
+    1,
+    1,
+    await ownedAlbum(runtime, 1, 1),
+    '',
+    1
+  );
+  expect(source.sourceKind).toBe('retail');
+  expect(source.request.release_id).toBe(own);
+});
+
+it('a refused retail scan falls through to the identity-matched AudioDB disc', async () => {
+  providers({ retail: true, audioDb: true });
+  const job = await selected(true);
+  expect(JSON.parse(job.input).source_kind).toBe('retail');
+  expect(
+    JSON.parse(job.provenance).sourceIdentityEvidence.audiodb
+  ).toBeUndefined();
+  await refuse(job.id);
+  const album = await ownedAlbum(runtime, 1, 1);
+  const source = await selectAutomaticSource(runtime, 1, 1, album, RELEASE, 1);
+  expect(source.sourceKind).toBe('retail');
+  expect(source.discovery.audiodb).toMatchObject({
+    outcome: 'identity_matched_candidate',
+  });
+  const next = await enqueue(runtime, source.request, 1, false, {
+    source,
+    expectedActiveJob: null,
+    catalogIdentity: album,
+  });
+  expect(next.job.id).not.toBe(job.id);
+  expect(next.job.source_hash).not.toBe(job.source_hash);
+});
+
 it('the controlled render retry works beyond the retired daily cap without duplicating submission', async () => {
   const fetcher = providers({
     verdictOverride: { concentric_geometry: false },
@@ -2794,9 +3022,13 @@ it('scheduled policy recovery follows discovery, validation and publication into
     },
     CD_WORKFLOW: { create },
   } as unknown as ArtworkEnv;
+  // A playable album is shelved before its art exists; publication adds the
+  // art without changing shelf membership.
   expect(
-    (await publishDiscmanSnapshot(createDb(runtime.DB), 1)).albums
-  ).toEqual([]);
+    (await publishDiscmanSnapshot(createDb(runtime.DB), 1)).albums.map(
+      (album) => album.id
+    )
+  ).toEqual([1]);
   await scheduledArtwork(target);
   const check = (await runtime.DB.prepare(
     'SELECT id FROM cd_artwork_checks WHERE completed_at IS NULL'
@@ -2847,3 +3079,83 @@ it('scheduled policy recovery follows discovery, validation and publication into
     fetcher.mock.calls.filter(([url]) => String(url).includes('/images/edits'))
   ).toHaveLength(0);
 });
+
+it.each([true, false])(
+  'checks the release group before using a sibling pressing’s 1200px scan (matching group: %s)',
+  async (sameGroup) => {
+    await play();
+    const other = '22222222-2222-4222-8222-222222222222';
+    const edition = {
+      title: 'Synthetic album',
+      status: 'Official',
+      'release-group': { id: GROUP },
+      media: [{ format: 'CD', position: 1 }],
+      'artist-credit': [{ name: 'Synthetic artist' }],
+    };
+    const fetcher = providers();
+    const original = fetcher.getMockImplementation()!;
+    const thumbnail = 'https://coverartarchive.org/disc-1200.jpg';
+    fetcher.mockImplementation(async (url, init) => {
+      const u = new URL(String(url));
+      await runtime.DB.exec(
+        'UPDATE cd_artwork_control SET provider_next_ms=0 WHERE id=1'
+      );
+      if (u.hostname === 'musicbrainz.org') {
+        if (u.searchParams.has('query'))
+          return Response.json({
+            count: 1,
+            releases: [{ id: other, ...edition }],
+          });
+        const id = u.pathname.split('/').pop();
+        return Response.json({
+          id,
+          ...edition,
+          'release-group': { id: id === other && !sameGroup ? other : GROUP },
+        });
+      }
+      if (u.pathname === '/release/' + RELEASE)
+        return Response.json({ images: [] });
+      if (u.pathname === '/release/' + other)
+        return Response.json({
+          images: [
+            {
+              id: 10,
+              types: ['Medium'],
+              approved: true,
+              image: 'https://coverartarchive.org/oversized.png',
+              thumbnails: { 1200: thumbnail },
+            },
+          ],
+        });
+      if (u.pathname === '/oversized.png')
+        return new Response(null, {
+          headers: { 'Content-Length': String(20 * 1024 * 1024) },
+        });
+      if (u.href === thumbnail) return new Response(new Uint8Array(bytes));
+      if (u.hostname.endsWith('theaudiodb.com'))
+        return Response.json({ album: null });
+      return original(url, init);
+    });
+    const source = await selectAutomaticSource(
+      runtime,
+      1,
+      1,
+      await ownedAlbum(runtime, 1, 1),
+      RELEASE,
+      1
+    );
+    if (!sameGroup) {
+      expect(source.sourceKind).toBe('cover');
+      expect(
+        fetcher.mock.calls.some(([url]) => String(url) === thumbnail)
+      ).toBe(false);
+      return;
+    }
+    expect(source).toMatchObject({
+      sourceKind: 'retail',
+      selectedImageId: '10',
+      sourceUrl: thumbnail,
+      request: { release_id: other },
+    });
+  }
+);

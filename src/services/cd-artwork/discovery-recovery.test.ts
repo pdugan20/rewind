@@ -111,6 +111,59 @@ it('bounds each run and skips already tried policies', async () => {
   expect(await pending()).toHaveLength(4);
   expect((await pending()).some((row) => row.album_id === 5)).toBe(false);
 });
+it('reconsiders changed catalog evidence during cooldown, but not timestamps or unchanged evidence', async () => {
+  await failure(1, 'cover_identity_unverified', DISCOVERY_POLICY);
+  const snapshot = {
+    name: 'Synthetic 1',
+    artist: 'Synthetic 1',
+    mbid: null,
+    artist_mbid: null,
+    apple_music_id: null,
+  };
+  await runtime.DB.prepare(
+    'UPDATE cd_artwork_albums SET discovery_evidence=? WHERE user_id=1 AND album_id=1'
+  )
+    .bind(
+      JSON.stringify({
+        code: 'cover_identity_unverified',
+        discovery_policy: DISCOVERY_POLICY,
+        catalog_identity: snapshot,
+      })
+    )
+    .run();
+  await runtime.DB.exec(
+    "UPDATE lastfm_albums SET updated_at='2026-11-05' WHERE id=1"
+  );
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([]);
+  await runtime.DB.exec(
+    'UPDATE lastfm_albums SET apple_music_id=123 WHERE id=1'
+  );
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([{ album_id: 1 }]);
+  await runtime.DB.exec(
+    "UPDATE cd_artwork_checks SET completed_at='2026-11-05',outcome='identity_required' WHERE completed_at IS NULL"
+  );
+  await runtime.DB.prepare(
+    'UPDATE cd_artwork_albums SET discovery_evidence=? WHERE user_id=1 AND album_id=1'
+  )
+    .bind(
+      JSON.stringify({
+        code: 'cover_identity_unverified',
+        discovery_policy: DISCOVERY_POLICY,
+        catalog_identity: { ...snapshot, apple_music_id: 123 },
+      })
+    )
+    .run();
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([]);
+  // A second meaningful correction is eligible under the same policy.
+  await runtime.DB.exec(
+    'UPDATE lastfm_albums SET apple_music_id=124 WHERE id=1'
+  );
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([{ album_id: 1 }]);
+});
 it.each([
   'disabled',
   'automatic_disabled',
@@ -159,4 +212,26 @@ it.each([
       'SELECT COUNT(*) AS n FROM cd_artwork_events'
     ).first<{ n: number }>())!.n
   ).toBe(0);
+});
+it('serves the most recently played albums first and skips albums left without plays', async () => {
+  for (let id = 1; id <= 4; id++) await failure(id);
+  // Album 4's plays were filed under album 1, as a split's are under Various Artists.
+  await runtime.DB.exec(
+    "UPDATE lastfm_scrobbles SET album_id=1 WHERE album_id=4; UPDATE lastfm_scrobbles SET scrobbled_at='2026-11-01T00:00:00.000Z' WHERE album_id=1; UPDATE lastfm_scrobbles SET scrobbled_at='2026-11-29T00:00:00.000Z' WHERE album_id=2; UPDATE lastfm_scrobbles SET scrobbled_at='2026-11-30T00:00:00.000Z' WHERE album_id=3;"
+  );
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([{ album_id: 2 }, { album_id: 3 }]);
+  await runtime.DB.exec(
+    "UPDATE cd_artwork_checks SET completed_at='2026-12-01',outcome='identity_required' WHERE completed_at IS NULL;"
+  );
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([{ album_id: 1 }]);
+});
+it('recovers an album whose plays reach it through the track, as on the shelf', async () => {
+  await failure(1);
+  await runtime.DB.exec(
+    'UPDATE lastfm_scrobbles SET album_recorded=0, album_id=NULL WHERE track_id=1;'
+  );
+  await recoverDiscoveryFailures(runtime);
+  expect(await pending()).toEqual([{ album_id: 1 }]);
 });

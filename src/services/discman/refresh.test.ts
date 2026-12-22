@@ -62,19 +62,24 @@ async function seed() {
       userId: 2,
     })
     .returning();
+  // Played before the last catalog check, so only the recent-album retry applies.
+  const playedAt = new Date(Date.now() - 3 * 86400000).toISOString();
   await db.insert(lastfmScrobbles).values({
     trackId: track.id,
     albumId: album.id,
     albumRecorded: 1,
     userId: 2,
-    scrobbledAt: new Date().toISOString(),
+    scrobbledAt: playedAt,
+    createdAt: playedAt,
   });
   return { album, artist, track };
 }
 
-it('scheduled refresh links an owned cover-only album even with an empty disc shelf', async () => {
+it('scheduled refresh links a recent album without disc art and shelves it', async () => {
   const { album, artist, track } = await seed();
-  expect(await selectRecentAlbums(db, 2)).toEqual([]);
+  expect(await selectRecentAlbums(db, 2)).toEqual([
+    expect.objectContaining({ albumId: album.id }),
+  ]);
   const song = {
     id: '800',
     type: 'songs',
@@ -124,7 +129,7 @@ it('scheduled refresh links an owned cover-only album even with an empty disc sh
   expect(syncAlbumTracklists).toHaveBeenCalledWith(
     db,
     'synthetic-token',
-    [],
+    [album.id],
     2
   );
   expect(fetch).toHaveBeenCalledTimes(2);

@@ -3,6 +3,7 @@ import type { Env } from '../../types/env.js';
 import { syncAlbumTracklists } from '../apple-music/tracklist.js';
 import { enrichBatch } from '../itunes/enrich.js';
 import { enrichNewAlbums } from '../itunes/album-enrich.js';
+import { settleAlbumConflicts } from '../lastfm/album-conflicts.js';
 import { linkRecentAlbums, linkShelfAlbums } from './catalog-links.js';
 import { publishDiscmanSnapshot, selectRecentAlbums } from './snapshot.js';
 import { sql } from 'drizzle-orm';
@@ -52,6 +53,14 @@ export async function refreshDiscman(
   } catch (err) {
     console.log(
       `[ERROR] Album check failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  // A settled conflict can be linked and checked for disc art below.
+  try {
+    await settleAlbumConflicts(db, userId);
+  } catch (err) {
+    console.log(
+      `[ERROR] Album identity conflict check failed: ${err instanceof Error ? err.message : String(err)}`
     );
   }
   // Ordinary recent albums need catalog links even without generated disc art.

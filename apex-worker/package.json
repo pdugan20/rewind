@@ -2,16 +2,17 @@
   "name": "rewind-apex",
   "private": true,
   "engines": {
-    "node": ">=24.19.0 <25"
+    "node": ">=26.15.1 <27"
   },
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "typecheck": "tsc --noEmit",
+    "deploy": "npm run typecheck && wrangler deploy"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260813.1",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "wrangler": "^4.112.0"
   },
   "overrides": {

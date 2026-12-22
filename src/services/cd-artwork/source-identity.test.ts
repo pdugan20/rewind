@@ -49,11 +49,13 @@ function mock({
   group = groupId,
   artist = artistId,
   failure = 0,
+  releaseStatus = 'Official',
 }: {
   entity?: string;
   group?: string;
   artist?: string;
   failure?: number;
+  releaseStatus?: string;
 } = {}) {
   const fetcher = vi.fn(async (url: string) => {
     const u = String(url);
@@ -62,7 +64,8 @@ function mock({
     if (u.includes('/release/' + sourceId)) data = release(group, artist);
     else if (u.includes('/release/' + storedId)) {
       if (failure) status = failure;
-      else if (entity === 'release') data = release();
+      else if (entity === 'release')
+        data = { ...release(), status: releaseStatus };
       else status = 404;
     } else if (u.includes('/release-group/' + storedId)) data = { id: groupId };
     else if (u.includes('/release/?'))
@@ -117,16 +120,33 @@ it('defers a provider rate limit without interpreting it as the other entity nam
     fetcher.mock.calls.some(([url]) => String(url).includes('/release-group/'))
   ).toBe(false);
 });
-it('restricts candidate search and returned candidates to the verified catalog group', async () => {
+it('restricts candidate search and returned candidates to the verified catalog group, listing the album release first', async () => {
   const fetcher = mock();
+  const { candidates } = await resolveEditionCandidates(runtime, album);
   expect(
-    (await resolveEditionCandidates(runtime, album)).candidates
-  ).toHaveLength(1);
+    candidates.map((c) => [c.release_id, c.album_release ?? false])
+  ).toEqual([
+    [storedId, true],
+    [sourceId, false],
+  ]);
+  expect(candidates.every((c) => c.release_group_id === groupId)).toBe(true);
   const url = String(
     fetcher.mock.calls.find(([url]) => String(url).includes('/release/?'))![0]
   );
   expect(new URL(url).searchParams.get('query')).toContain('rgid:' + groupId);
   expect(new URL(url).searchParams.get('query')).toContain('arid:' + artistId);
+});
+it('adds no album release when the stored MBID names a release group', async () => {
+  mock({ entity: 'release-group' });
+  const { candidates } = await resolveEditionCandidates(runtime, album);
+  expect(candidates.map((c) => c.release_id)).toEqual([sourceId]);
+  expect(candidates.some((c) => c.album_release)).toBe(false);
+});
+it('binds the group of an unofficial stored release without offering it as an edition', async () => {
+  mock({ releaseStatus: 'Bootleg' });
+  const { candidates } = await resolveEditionCandidates(runtime, album);
+  expect(candidates.map((c) => c.release_id)).toEqual([sourceId]);
+  expect(candidates.some((c) => c.album_release)).toBe(false);
 });
 it('keeps unidentified self-titled candidates as explicit edition choices', async () => {
   const fetcher = mock();
@@ -140,6 +160,45 @@ it('keeps unidentified self-titled candidates as explicit edition choices', asyn
     true
   );
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+it('retries brief MusicBrainz 503s before reporting an outage', async () => {
+  let calls = 0;
+  const fetcher = vi.fn(async () => {
+    calls++;
+    await runtime.DB.prepare(
+      'UPDATE cd_artwork_control SET provider_next_ms=0 WHERE id=1'
+    ).run();
+    return calls < 3
+      ? new Response('', { status: 503 })
+      : Response.json({ id: sourceId });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  await expect(
+    providerJson(runtime, 'https://musicbrainz.org/ws/2/release/' + sourceId)
+  ).resolves.toEqual({ id: sourceId });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+it('reports a MusicBrainz outage after bounded retries and honors a long Retry-After at once', async () => {
+  const outage = vi.fn(async () => {
+    await runtime.DB.prepare(
+      'UPDATE cd_artwork_control SET provider_next_ms=0 WHERE id=1'
+    ).run();
+    return new Response('', { status: 503 });
+  });
+  vi.stubGlobal('fetch', outage);
+  await expect(
+    providerJson(runtime, 'https://musicbrainz.org/ws/2/release/' + sourceId)
+  ).rejects.toMatchObject({ code: 'discovery_provider_error', status: 503 });
+  expect(outage).toHaveBeenCalledTimes(3);
+  const limited = vi.fn(
+    async () =>
+      new Response('', { status: 503, headers: { 'Retry-After': '7200' } })
+  );
+  vi.stubGlobal('fetch', limited);
+  await expect(
+    providerJson(runtime, 'https://musicbrainz.org/ws/2/release/' + sourceId)
+  ).rejects.toMatchObject({ retryAfter: 7200 });
+  expect(limited).toHaveBeenCalledTimes(1);
 });
 it('busy callers do not reserve unused provider slots or wait an hour for local capacity', async () => {
   const future = Date.now() + 20000;

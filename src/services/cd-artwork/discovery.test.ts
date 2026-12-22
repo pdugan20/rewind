@@ -215,6 +215,12 @@ describe('play-triggered admission', () => {
   });
 });
 describe('listening sync integration', () => {
+  beforeEach(() => {
+    // New untagged artists trigger an Apple Books lookup; keep it offline.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ resultCount: 0, results: [] })
+    );
+  });
   const client = (failSecondPage = false) => {
     // Repeated fetches represent the same upstream play, even across a second boundary.
     const eventTimestamp = String(Math.floor(Date.now() / 1000));
@@ -301,6 +307,64 @@ describe('durable discovery and recovery', () => {
         ).first<{ submitted_count: number }>()
       )?.submitted_count
     ).toBe(0);
+  });
+  it('checks again when the catalog link changes while a check runs, then settles', async () => {
+    await identity();
+    await play();
+    const create = vi.fn(async () => ({}));
+    const target = dispatcher(create);
+    const fetcher = provider([
+      {
+        id: 9,
+        types: ['Medium'],
+        image: 'https://coverartarchive.org/synthetic.png',
+      },
+    ]);
+    const answer = fetcher.getMockImplementation()!;
+    let corrected = false;
+    // The shelf refresh corrects the stored link during the provider lookup.
+    fetcher.mockImplementation(async (url, init) => {
+      if (!corrected) {
+        corrected = true;
+        await runtime.DB.exec(
+          'UPDATE lastfm_albums SET apple_music_id=1543047817 WHERE id=1'
+        );
+      }
+      return answer(url, init);
+    });
+    const [first] = await checks();
+    await checkListeningArtwork(target, first.id);
+    const [done, again] = await checks();
+    expect(done.completed_at).not.toBeNull();
+    expect(again.completed_at).toBeNull();
+    expect(create).toHaveBeenCalledWith({
+      id: `cd-discovery-${again.id}`,
+      params: { checkId: again.id },
+    });
+    // The second check records the current identity; nothing changes after it.
+    await checkListeningArtwork(target, again.id);
+    expect(await checks()).toHaveLength(2);
+    expect((await checks())[1].completed_at).not.toBeNull();
+  });
+  it('rechecks a changed catalog link when a Workflow step retries a finished check', async () => {
+    await identity();
+    await play();
+    const create = vi.fn(async () => ({}));
+    const target = dispatcher(create);
+    provider([]);
+    const [first] = await checks();
+    await checkListeningArtwork(target, first.id);
+    expect(await checks()).toHaveLength(1);
+    // The recheck after completion failed; the step runs again after a correction.
+    await runtime.DB.exec(
+      'UPDATE lastfm_albums SET apple_music_id=1543047817 WHERE id=1'
+    );
+    expect((await checkListeningArtwork(target, first.id)).outcome).toBe(
+      'cancelled'
+    );
+    const [, again] = await checks();
+    expect(again.completed_at).toBeNull();
+    expect(create).toHaveBeenCalledOnce();
   });
   it('honors Retry-After without completing pending work prematurely', async () => {
     await identity();
@@ -413,6 +477,13 @@ describe('durable discovery and recovery', () => {
     ]);
     expect((await checks())[0].outcome).toBe('error');
     expect((await checks())[0].completed_at).not.toBeNull();
+    // An outage with nothing generated keeps the full outage cooldown.
+    const row = await runtime.DB.prepare(
+      'SELECT next_check FROM cd_artwork_albums WHERE user_id=1 AND album_id=1'
+    ).first<{ next_check: string }>();
+    expect(Date.parse(row!.next_check) - Date.now()).toBeGreaterThan(
+      6 * 86400000
+    );
   });
   it('uses seconds for local provider capacity and preserves the real outage backoff', async () => {
     await identity();

@@ -82,9 +82,10 @@ The accepted PNG is the canonical asset. When available, the `variants` array su
 
 The CD artwork album lookup may also return an optional `fallback_artwork` descriptor for a generic disc when album artwork is unavailable. Its image URLs refer to reviewed PNG or WebP assets served by Rewind; descriptor access follows the authenticated album lookup.
 
-Discman includes albums once approved disc artwork and playable preview audio
-are available. A normal album cover or Apple Music link alone does not complete
-that preparation. Artwork admin jobs report bounded provider error details and
+Discman includes albums once playable preview audio is available, whether or
+not their disc artwork is approved yet. Show the generic `fallback_artwork` disc
+until an album's accepted artwork arrives. An album cover or Apple Music link
+alone does not make an album playable. Artwork admin jobs report bounded provider error details and
 the next retry time. Known rate-limit rejections retry with backoff; rejected or
 uncertain generation remains held for diagnosis rather than appearing queued
 indefinitely.
@@ -93,6 +94,13 @@ Active accepted artwork reports ready after automatic or manual activation.
 Bounded reconciliation also repairs historical successful statuses; failed
 upgrade jobs retain their own diagnostics while existing accepted art stays
 available. Hidden or review-held artwork is not declared ready.
+
+Album identity checks account for supported edition labels and artist-credit
+typography. Release dates can differ between promotions, territories and reissues;
+a date disagreement alone does not reject a verified album. Multiple catalog
+editions require tracklist evidence before a representative cover is selected.
+An uncertain physical pressing does not prevent a separately verified cover-based
+design. Distinct albums, recording variants and conflicting identities remain held.
 
 Discman uses catalog previews for the selected release. A played-song fallback
 is used only when its Apple Music URL identifies that same catalog album;

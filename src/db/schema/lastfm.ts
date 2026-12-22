@@ -59,6 +59,8 @@ export const lastfmAlbums = sqliteTable(
     userId: integer('user_id').notNull().default(1),
     mbid: text('mbid'),
     identityConflict: integer('identity_conflict').notNull().default(0),
+    // The other release id behind an identity conflict, until it is settled.
+    conflictingMbid: text('conflicting_mbid'),
     name: text('name').notNull(),
     artistId: integer('artist_id')
       .notNull()

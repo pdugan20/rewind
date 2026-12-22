@@ -61,7 +61,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           package-manager-cache: false
-          node-version: '22.18.0'
+          node-version: '26.15.1'
 
       - name: Locate prior successful MCP checkpoint
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -141,7 +141,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: [22, 24]
+        node-version: [22, 24, 26]
     defaults:
       run:
         working-directory: mcp-server
@@ -222,7 +222,7 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           package-manager-cache: false
-          node-version: '24.19.0'
+          node-version: '26.15.1'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install npm 11.5.2
@@ -286,7 +286,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           package-manager-cache: false
-          node-version: '24.19.0'
+          node-version: '26.15.1'
 
       - name: Install npm 11.5.2
         run: npm install --global npm@11.5.2
@@ -346,7 +346,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           package-manager-cache: false
-          node-version: '22.18.0'
+          node-version: '26.15.1'
 
       - name: Write successful MCP checkpoint
         env:

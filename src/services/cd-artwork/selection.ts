@@ -14,7 +14,11 @@ import {
 import { prepareAudioDbArtwork } from './audiodb.js';
 import { artworkArtistMatches } from './identity.js';
 import { DISCOVERY_POLICY } from './discovery-policy.js';
-import { albumMatches, trackMatches } from '../images/sources/utils.js';
+import {
+  albumMatches,
+  comparableTitle,
+  trackMatches,
+} from '../images/sources/utils.js';
 
 export interface SelectedSource {
   request: JobRequest;
@@ -36,7 +40,10 @@ interface Collection {
   artworkUrl100?: string;
   wrapperType?: string;
   trackName?: string;
+  trackId?: number | string;
   releaseDate?: string;
+  trackCount?: number;
+  hasMoreTracks?: boolean;
 }
 interface AppleResource {
   id: string;
@@ -45,8 +52,9 @@ interface AppleResource {
     artistName?: string;
     artwork?: { url: string };
     releaseDate?: string;
+    trackCount?: number;
   };
-  relationships?: { tracks?: { data?: AppleResource[] } };
+  relationships?: { tracks?: { data?: AppleResource[]; next?: string } };
 }
 function catalogTrackNear(requested: string, returned: string) {
   const normalize = (value: string) =>
@@ -95,6 +103,8 @@ const appleCollection = (album: AppleResource): Collection => ({
     .replace('{h}', '1200')
     .replace('{f}', 'jpg'),
   releaseDate: album.attributes?.releaseDate,
+  trackCount: album.attributes?.trackCount,
+  hasMoreTracks: !!album.relationships?.tracks?.next,
 });
 async function searchCoverCatalog(env: ArtworkEnv, album: CatalogAlbum) {
   const authenticated = !!env.APPLE_MUSIC_DEVELOPER_TOKEN;
@@ -146,6 +156,7 @@ async function lookupCoverCatalog(
       collectionId: id,
       artistName: song.attributes?.artistName,
       trackName: song.attributes?.name,
+      trackId: song.id,
     })),
   ];
 }
@@ -161,23 +172,64 @@ export async function verifiedCover(
   allowLegacy = false,
   knownRelease?: string
 ): Promise<SelectedSource> {
+  const evidence: Record<string, unknown> = {
+    requested: {
+      name: album.name.slice(0, 240),
+      artist: album.artist.slice(0, 240),
+      mbid: album.mbid ?? null,
+      artist_mbid: album.artist_mbid ?? null,
+      apple_music_id: album.apple_music_id ?? null,
+    },
+    candidates: [],
+    date_policy: 'supporting_evidence_only',
+  };
+  try {
+    return await resolveVerifiedCover(
+      env,
+      albumId,
+      userId,
+      album,
+      allowLegacy,
+      knownRelease,
+      evidence
+    );
+  } catch (error) {
+    if (error instanceof ArtworkError) error.identityEvidence = evidence;
+    throw error;
+  }
+}
+
+async function resolveVerifiedCover(
+  env: ArtworkEnv,
+  albumId: number,
+  userId: number,
+  album: CatalogAlbum,
+  allowLegacy: boolean,
+  knownRelease: string | undefined,
+  evidence: Record<string, unknown>
+): Promise<SelectedSource> {
   const tracks = await env.DB.prepare(
-    'SELECT t.name FROM lastfm_scrobbles s INDEXED BY idx_lastfm_scrobbles_user_album_date JOIN lastfm_tracks t NOT INDEXED ON t.id=s.track_id AND t.user_id=s.user_id WHERE s.user_id=? AND s.album_recorded=1 AND s.album_id=? AND t.is_filtered=0 ORDER BY s.scrobbled_at DESC LIMIT 8'
+    'SELECT t.name,t.apple_music_id FROM lastfm_scrobbles s INDEXED BY idx_lastfm_scrobbles_user_album_date JOIN lastfm_tracks t NOT INDEXED ON t.id=s.track_id AND t.user_id=s.user_id WHERE s.user_id=? AND s.album_recorded=1 AND s.album_id=? AND t.is_filtered=0 ORDER BY s.scrobbled_at DESC LIMIT 8'
   )
     .bind(userId, albumId)
-    .all<{ name: string }>();
+    .all<{ name: string; apple_music_id: number | null }>();
   let legacyEvidence = false;
   if (!tracks.results.length && allowLegacy) {
     const legacy = await env.DB.prepare(
-      'SELECT t.name FROM lastfm_tracks t INDEXED BY idx_lastfm_tracks_user_album JOIN lastfm_scrobbles s INDEXED BY idx_lastfm_scrobbles_user_track_date ON s.track_id=t.id AND s.user_id=t.user_id WHERE t.user_id=? AND t.album_id=? AND t.is_filtered=0 AND s.album_recorded=0 ORDER BY s.scrobbled_at DESC LIMIT 8'
+      'SELECT t.name,t.apple_music_id FROM lastfm_tracks t INDEXED BY idx_lastfm_tracks_user_album JOIN lastfm_scrobbles s INDEXED BY idx_lastfm_scrobbles_user_track_date ON s.track_id=t.id AND s.user_id=t.user_id WHERE t.user_id=? AND t.album_id=? AND t.is_filtered=0 AND s.album_recorded=0 ORDER BY s.scrobbled_at DESC LIMIT 8'
     )
       .bind(userId, albumId)
-      .all<{ name: string }>();
+      .all<{ name: string; apple_music_id: number | null }>();
     tracks.results.push(...legacy.results);
     legacyEvidence = legacy.results.length > 0;
   }
-  if (!tracks.results.length)
+  evidence.observed_tracks = [
+    ...new Set(tracks.results.map((t) => t.name)),
+  ].map((name) => name.slice(0, 240));
+  if (!tracks.results.length) {
+    evidence.reason = 'no_recorded_album_tracks';
     throw new ArtworkError('cover_identity_unverified');
+  }
   let proof: Awaited<ReturnType<typeof catalogIdentityProof>> | undefined;
   const stripLive = (title: string) =>
     title
@@ -207,53 +259,109 @@ export async function verifiedCover(
       )
     );
   };
+  const inspected = new Map<string, Record<string, unknown>>();
   const readCandidate = async (id: string) => {
     const lookup = await lookupCoverCatalog(env, id);
     const collection = lookup.find(
       (c) => c.wrapperType === 'collection' && String(c.collectionId) === id
     );
-    if (
-      !collection?.artistName ||
-      !collection.collectionName ||
-      !artworkArtistMatches(album.artist, collection.artistName) ||
-      !(await titleMatches(collection.collectionName))
-    )
-      return { collection: null, trackVerified: false };
-    // Album-level artist identity and track membership are authoritative.
-    // Song credits may include guest performers without changing its album.
+    const artistVerified =
+      !!collection?.artistName &&
+      artworkArtistMatches(album.artist, collection.artistName);
     const songs = lookup.filter(
       (c) => c.wrapperType === 'track' && String(c.collectionId) === id
     );
+    // Apple appends a release type to single titles. Only relax that suffix
+    // for the saved collection and its one independently identified song.
+    const single = songs[0];
+    const verifiedSingle =
+      id === String(album.apple_music_id) &&
+      collection?.trackCount === 1 &&
+      !collection.hasMoreTracks &&
+      songs.length === 1 &&
+      single.trackId &&
+      single.trackName &&
+      collection.collectionName?.endsWith(' - Single') &&
+      albumMatches(
+        album.name,
+        collection.collectionName.replace(/ - Single$/, ''),
+        album.artist
+      ) &&
+      tracks.results.some(
+        (track) =>
+          track.apple_music_id != null &&
+          String(track.apple_music_id) === String(single.trackId) &&
+          trackMatches(track.name, single.trackName!)
+      );
+    const titleVerified =
+      artistVerified &&
+      !!collection?.collectionName &&
+      (!!verifiedSingle || (await titleMatches(collection.collectionName)));
+    const diagnostic: Record<string, unknown> = {
+      id,
+      title: collection?.collectionName?.slice(0, 240) ?? null,
+      artist: collection?.artistName?.slice(0, 240) ?? null,
+      release_date: collection?.releaseDate?.slice(0, 10) ?? null,
+      artist_verified: artistVerified,
+      title_verified: titleVerified,
+      observed_track_matches: 0,
+      reason: !collection
+        ? 'catalog_id_not_found'
+        : !artistVerified
+          ? 'artist_mismatch'
+          : !titleVerified
+            ? 'title_mismatch'
+            : 'track_mismatch',
+    };
+    inspected.set(id, diagnostic);
+    evidence.candidates = [...inspected.values()].slice(0, 11);
+    if (!collection?.collectionName || !artistVerified || !titleVerified)
+      return {
+        collection: null,
+        trackVerified: false,
+        trackProof: null,
+        matchedTracks: [] as string[],
+        trackKeys: [] as string[],
+        tracklistComplete: false,
+      };
+    // Album-level artist identity and track membership are authoritative.
+    // Song credits may include guest performers without changing its album.
     const live =
       proof?.live === true ||
       (stripLive(album.name) !== album.name &&
         stripLive(collection.collectionName) !== collection.collectionName);
     const withoutArticle = (title: string) =>
       title.replace(/^(?:a|an|the)\s+/i, '');
-    let trackVerified = tracks.results.some((t) => {
+    const memberKey = (song: Collection) =>
+      comparableTitle(trackTitle(song.trackName!, live));
+    const matchedMembers = new Set<string>();
+    for (const t of tracks.results) {
       const requested = trackTitle(t.name, live);
-      if (
-        songs.some(
-          (s) =>
-            s.trackName &&
-            trackMatches(requested, trackTitle(s.trackName, live))
-        )
-      )
-        return true;
-      // A scrobble can omit a leading article. Accept only one such member of
-      // this proven album, never an arbitrary fuzzy match or duplicate title.
-      return (
-        songs.filter(
-          (s) =>
-            s.trackName &&
-            trackMatches(
-              withoutArticle(requested),
-              withoutArticle(trackTitle(s.trackName, live))
-            )
-        ).length === 1
+      const exact = songs.filter(
+        (s) =>
+          s.trackName && trackMatches(requested, trackTitle(s.trackName, live))
       );
-    });
-    let trackProof = trackVerified ? 'catalog_member_title' : null;
+      const members = exact.length
+        ? exact
+        : songs.filter(
+            (s) =>
+              s.trackName &&
+              trackMatches(
+                withoutArticle(requested),
+                withoutArticle(trackTitle(s.trackName, live))
+              )
+          );
+      // Article variants must identify one catalog member; count the matched
+      // catalog member, never distinct spellings of the incoming scrobble.
+      if (exact.length || members.length === 1)
+        for (const member of members) matchedMembers.add(memberKey(member));
+    }
+    let trackVerified = matchedMembers.size > 0;
+    let trackProof = verifiedSingle
+      ? 'stored_single_track_id'
+      : trackVerified
+        ? 'catalog_member_title'
+        : null;
     if (!trackVerified) {
       if (proof === undefined)
         proof = await catalogIdentityProof(env, album, knownRelease);
@@ -270,109 +378,176 @@ export async function verifiedCover(
         // Only an independently proven logical album may tolerate a small
         // scrobble typo, identifying exactly one member. Version qualifiers
         // remain significant; this is not fuzzy album or artist search.
-        trackVerified = tracks.results.some(
-          (t) =>
-            songs.filter(
-              (s) =>
-                s.trackName &&
-                catalogTrackNear(
-                  trackTitle(t.name, proof?.live),
-                  trackTitle(s.trackName, proof?.live)
-                )
-            ).length === 1
-        );
+        for (const t of tracks.results) {
+          const near = songs.filter(
+            (s) =>
+              s.trackName &&
+              catalogTrackNear(
+                trackTitle(t.name, proof?.live),
+                trackTitle(s.trackName, proof?.live)
+              )
+          );
+          if (near.length === 1) matchedMembers.add(memberKey(near[0]));
+        }
+        trackVerified = matchedMembers.size > 0;
         if (trackVerified) trackProof = 'catalog_anchored_title_variance';
       }
     }
-    return { collection, trackVerified, trackProof };
+    diagnostic.observed_track_matches = matchedMembers.size;
+    diagnostic.track_proof = trackProof;
+    diagnostic.reason = trackVerified ? 'verified' : 'track_mismatch';
+    const trackKeys = [
+      ...new Set(
+        songs
+          .filter((s) => s.trackName)
+          .map((s) => comparableTitle(trackTitle(s.trackName!, live)))
+      ),
+    ].sort();
+    const tracklistComplete =
+      !collection.hasMoreTracks &&
+      Number.isInteger(collection.trackCount) &&
+      collection.trackCount === songs.length &&
+      songs.every((song) => !!song.trackName);
+    diagnostic.tracklist_complete = tracklistComplete;
+    return {
+      collection,
+      trackVerified,
+      trackProof,
+      matchedTracks: [...matchedMembers],
+      trackKeys,
+      tracklistComplete,
+    };
   };
   let id = album.apple_music_id == null ? null : String(album.apple_music_id);
   const stored = id && /^\d+$/.test(id) ? await readCandidate(id) : null;
+  if (
+    id &&
+    ['artist_mismatch', 'title_mismatch'].includes(
+      String(inspected.get(id)?.reason)
+    )
+  ) {
+    evidence.reason = 'contradictory_stored_catalog_binding';
+    throw new ArtworkError('cover_identity_unverified');
+  }
   let result = stored;
   let representative = false;
   if (!result?.collection || !result.trackVerified) {
     const candidates: Collection[] = [];
-    for (const candidate of await searchCoverCatalog(env, album))
-      if (
-        candidate.collectionId &&
-        candidate.collectionName &&
-        candidate.artistName &&
-        artworkArtistMatches(album.artist, candidate.artistName) &&
-        (await titleMatches(candidate.collectionName))
-      )
+    const searchEvidence: Record<string, unknown>[] = [];
+    for (const candidate of (await searchCoverCatalog(env, album)).slice(
+      0,
+      10
+    )) {
+      const artistVerified =
+        !!candidate.artistName &&
+        artworkArtistMatches(album.artist, candidate.artistName);
+      const titleVerified =
+        artistVerified &&
+        !!candidate.collectionName &&
+        (await titleMatches(candidate.collectionName));
+      searchEvidence.push({
+        id:
+          candidate.collectionId == null
+            ? null
+            : String(candidate.collectionId),
+        title: candidate.collectionName?.slice(0, 240) ?? null,
+        artist: candidate.artistName?.slice(0, 240) ?? null,
+        release_date: candidate.releaseDate?.slice(0, 10) ?? null,
+        artist_verified: artistVerified,
+        title_verified: titleVerified,
+      });
+      if (candidate.collectionId && artistVerified && titleVerified)
         candidates.push(candidate);
+    }
+    evidence.search_candidates = searchEvidence;
     const ids = [...new Set(candidates.map((c) => String(c.collectionId)))];
     if (ids.length > 1) {
-      if (proof === undefined)
-        proof = await catalogIdentityProof(env, album, knownRelease);
-      const exactTitle = (title: string) =>
-        title.normalize('NFKC').trim().toLowerCase();
-      const exactCandidates = candidates.filter(
-        (candidate) =>
-          candidate.collectionName &&
-          exactTitle(candidate.collectionName) === exactTitle(album.name)
-      );
-      const fullDate = (candidate: Collection) => {
-        const date = candidate.releaseDate?.slice(0, 10) ?? '';
-        return /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-          (!proof?.releaseDate || date.startsWith(proof.releaseDate))
-          ? date
-          : null;
-      };
-      const dates = new Set(exactCandidates.map(fullDate));
-      const expectedDate =
-        proof?.releaseDate && /^\d{4}-\d{2}-\d{2}$/.test(proof.releaseDate)
-          ? proof.releaseDate
-          : dates.size === 1 && !dates.has(null)
-            ? [...dates][0]
-            : null;
-      const representsAlbum = (candidate: Collection) =>
-        !!expectedDate &&
-        !!candidate.collectionName &&
-        exactTitle(candidate.collectionName) === exactTitle(album.name) &&
-        candidate.releaseDate?.slice(0, 10) === expectedDate;
-      // Clean/explicit and storefront editions can have distinct collection
-      // IDs for one logical album. Exact title, a shared release date,
-      // artist identity and a fresh observed-track match authorize a
-      // representative cover, without claiming an owned edition.
-      // A bound catalog date takes precedence over provider equivalence.
-      const choices = [
-        ...new Set(
-          candidates.filter(representsAlbum).map((c) => String(c.collectionId))
-        ),
-      ].sort();
-      for (const choice of choices.slice(0, 3)) {
+      // Verify fresh metadata and full tracklists for the bounded search result.
+      // Dates can describe promos, territories or reissues; they never veto
+      // album identity. Retain them in diagnostics for ranking and inspection.
+      const verified: Array<
+        Awaited<ReturnType<typeof readCandidate>> & { id: string }
+      > = [];
+      let unresolved = false;
+      for (const choice of ids.sort().slice(0, 10)) {
         const candidate = await readCandidate(choice);
-        if (
-          candidate.collection &&
-          candidate.trackVerified &&
-          representsAlbum(candidate.collection)
-        ) {
-          id = choice;
-          result = candidate;
-          representative = true;
-          break;
-        }
+        if (candidate.collection && !candidate.tracklistComplete)
+          unresolved = true;
+        if (candidate.collection && candidate.trackVerified)
+          verified.push({ ...candidate, id: choice });
       }
-      if (!representative) throw new ArtworkError('cover_identity_ambiguous');
-    } else if (ids.length !== 1)
-      throw new ArtworkError(
-        ids.length
-          ? 'cover_identity_ambiguous'
-          : stored?.collection
-            ? 'cover_track_mismatch'
-            : id
-              ? 'cover_identity_unverified'
-              : 'cover_not_found'
+      verified.sort(
+        (a, b) =>
+          b.matchedTracks.length - a.matchedTracks.length ||
+          a.id.localeCompare(b.id, 'en', { numeric: true })
       );
-    else {
+      const top = verified[0];
+      const sameTrackFamily = (a: string[], b: string[]) => {
+        const smaller = a.length <= b.length ? a : b;
+        const larger = new Set(a.length <= b.length ? b : a);
+        return (
+          smaller.length > 0 && smaller.every((track) => larger.has(track))
+        );
+      };
+      // A standard tracklist may be contained in a deluxe edition. Otherwise,
+      // at least two observed tracks must uniquely distinguish the winner.
+      const equivalent = verified.every((a, i) =>
+        verified
+          .slice(i + 1)
+          .every((b) => sameTrackFamily(a.trackKeys, b.trackKeys))
+      );
+      const distinguished =
+        !!top &&
+        top.matchedTracks.length >= 2 &&
+        verified
+          .slice(1)
+          .every(
+            (candidate) =>
+              candidate.matchedTracks.length < top.matchedTracks.length
+          );
+      if (!top || unresolved || (!equivalent && !distinguished)) {
+        evidence.reason = unresolved
+          ? 'incomplete_competing_tracklists'
+          : top
+            ? 'competing_tracklists'
+            : 'no_verified_candidates';
+        throw new ArtworkError('cover_identity_ambiguous');
+      }
+      id = top.id;
+      result = top;
+      representative = true;
+      evidence.selection_rule =
+        distinguished && !equivalent
+          ? 'observed_tracks_distinguish_album'
+          : 'equivalent_catalog_tracklists';
+    } else if (ids.length !== 1) {
+      evidence.reason = 'no_matching_search_results';
+      throw new ArtworkError(
+        stored?.collection
+          ? 'cover_track_mismatch'
+          : id
+            ? 'cover_identity_unverified'
+            : 'cover_not_found'
+      );
+    } else {
       id = ids[0];
       result = await readCandidate(id);
+      evidence.selection_rule = 'single_verified_catalog_candidate';
     }
+  } else {
+    evidence.selection_rule = 'verified_stored_catalog_binding';
   }
+
   if (!id || !result?.collection)
     throw new ArtworkError('cover_identity_unverified');
   if (!result.trackVerified) throw new ArtworkError('cover_track_mismatch');
+  evidence.reason = 'verified';
+  evidence.selected_id = id;
+  if (proof)
+    evidence.catalog_date = {
+      value: proof.releaseDate,
+      source: proof.releaseDateSource,
+    };
   const collection = result.collection;
   const artwork = collection.artworkUrl100;
   if (!artwork) throw new ArtworkError('cover_not_found');
@@ -400,6 +575,7 @@ export async function verifiedCover(
     selectedImageId: null,
     discovery: {
       outcome: 'cover_found',
+      identity_evidence: evidence,
       collection_id: id,
       catalog_provider: env.APPLE_MUSIC_DEVELOPER_TOKEN
         ? 'apple_music'
@@ -443,8 +619,26 @@ export async function selectAutomaticSource(
       reason: string;
     }>();
   const failures = new Map(failed.results.map((row) => [row.source_hash, row]));
-  const usable = async (bytes: Uint8Array) => {
-    const failure = failures.get(await sha256(bytes));
+  // The image provider refuses some artwork outright (moderation_blocked).
+  // Resubmitting the same bytes under the same processor cannot succeed, so a
+  // refused source is exhausted: selection moves on to another scan, AudioDB
+  // or the cover instead of reselecting it on every play.
+  // Match the source URL as well as the bytes: an image CDN can serve the
+  // same artwork as different bytes on each download.
+  const refused = await env.DB.prepare(
+    "SELECT DISTINCT source_hash,json_extract(provenance,'$.sourceUrl') AS source_url FROM cd_artwork_jobs WHERE user_id=? AND album_id=? AND automatic=1 AND state='provider_failed' AND json_extract(provenance,'$.providerFailure.code')='moderation_blocked' AND json_extract(provenance,'$.processorHash')=?"
+  )
+    .bind(userId, albumId, PROCESSOR_HASH)
+    .all<{ source_hash: string; source_url: string | null }>();
+  const refusedSources = new Set(refused.results.map((row) => row.source_hash));
+  const refusedUrls = new Set(
+    refused.results.flatMap((row) => (row.source_url ? [row.source_url] : []))
+  );
+  const usable = async (bytes: Uint8Array, url?: string) => {
+    if (url && refusedUrls.has(url)) return false;
+    const hash = await sha256(bytes);
+    if (refusedSources.has(hash)) return false;
+    const failure = failures.get(hash);
     return !failure || (failure.attempts < 2 && failure.retried === 0);
   };
   const renderRetry = async (
@@ -478,7 +672,7 @@ export async function selectAutomaticSource(
         candidate.preparedBytes && candidate.preparedMime
           ? { bytes: candidate.preparedBytes, mime: candidate.preparedMime }
           : await downloadImage(candidate.sourceUrl);
-      if (!(await usable(image.bytes)))
+      if (!(await usable(image.bytes, candidate.sourceUrl)))
         throw new ArtworkError('artwork_sources_exhausted', 422);
       return {
         ...candidate,
@@ -580,6 +774,7 @@ export async function selectAutomaticSource(
       ...new Set([...(releaseId ? [releaseId] : []), ...remembered.keys()]),
     ].slice(0, 3);
     let searched = false;
+    let storedGroup: string | null = null;
     const discoverReleases = async () => {
       const candidates = await resolveEditionCandidates(
         env,
@@ -596,11 +791,23 @@ export async function selectAutomaticSource(
       if (
         groups.size === 1 &&
         !groups.has(null) &&
+        (!storedGroup || groups.has(storedGroup)) &&
         (candidates.group_verified || !candidates.results_truncated)
       ) {
+        // The album's own verified release goes first; the rest keep a
+        // stable ID order.
         const discovered = candidates.candidates
-          .map((c) => c.release_id)
-          .sort();
+          .slice()
+          .sort(
+            (a, b) =>
+              Number(!!b.album_release) - Number(!!a.album_release) ||
+              (a.release_id < b.release_id
+                ? -1
+                : a.release_id > b.release_id
+                  ? 1
+                  : 0)
+          )
+          .map((c) => c.release_id);
         releases = [...new Set([...releases, ...discovered])].slice(0, 3);
       }
     };
@@ -608,7 +815,7 @@ export async function selectAutomaticSource(
       if (
         index >= releases.length &&
         !searched &&
-        (!releaseId || revisitEdition)
+        (!releaseId || revisitEdition || storedGroup)
       ) {
         searched = true;
         await discoverReleases();
@@ -638,6 +845,10 @@ export async function selectAutomaticSource(
           continue;
         throw error;
       }
+      if (release === releaseId)
+        storedGroup = found.discovery.release_group_id ?? null;
+      else if (storedGroup && found.discovery.release_group_id !== storedGroup)
+        continue;
       const images = found.discovery.images.filter((image) => {
         const labelled = image.comment?.match(
           /\b(?:cd|disc|disk|medium)\s*[-#:]?\s*(\d+)/i
@@ -663,14 +874,27 @@ export async function selectAutomaticSource(
           .slice(0, 3);
         const scans: Array<{
           image: (typeof images)[number];
+          url: string;
           bytes: Uint8Array;
           mime: string;
           area: number;
         }> = [];
         for (const image of ordered) {
+          // A thumbnail represents the same scan as its original. A refusal of
+          // either URL exhausts both representations.
+          if (
+            refusedUrls.has(image.url) ||
+            (image.thumbnail && refusedUrls.has(image.thumbnail))
+          )
+            continue;
+          let url = image.url;
           let downloaded;
           try {
-            downloaded = await usableSource(image.url);
+            downloaded = await usableSource(url);
+            if (!downloaded && image.thumbnail) {
+              url = image.thumbnail;
+              downloaded = await usableSource(url);
+            }
           } catch (error) {
             if (
               !(error instanceof ArtworkError) ||
@@ -685,10 +909,11 @@ export async function selectAutomaticSource(
             });
             continue;
           }
-          if (!downloaded || !(await usable(downloaded.bytes))) continue;
+          if (!downloaded || !(await usable(downloaded.bytes, url))) continue;
           const pixels = readPixels(downloaded.bytes);
           scans.push({
             image,
+            url,
             ...downloaded,
             area: pixels.width * pixels.height,
           });
@@ -706,7 +931,7 @@ export async function selectAutomaticSource(
             preparedBytes: chosen.bytes,
             preparedMime: chosen.mime,
             renderRetry: await renderRetry(chosen.bytes),
-            sourceUrl: chosen.image.url,
+            sourceUrl: chosen.url,
             sourceKind: 'retail',
             identityType: 'representative_release',
             selectedImageId: chosen.image.id,
@@ -740,7 +965,7 @@ export async function selectAutomaticSource(
           // not a demand for a human to approve an album.
           candidate = null;
         }
-        if (candidate && (await usable(candidate.bytes))) {
+        if (candidate && (await usable(candidate.bytes, candidate.sourceUrl))) {
           const request: JobRequest = {
             album_id: albumId,
             release_id: release,
@@ -774,7 +999,7 @@ export async function selectAutomaticSource(
         // Keep one verified cover while checking the remaining bounded retail candidates.
         const front = found.discovery.covers[0];
         const downloaded = await usableSource(front.url);
-        if (downloaded && (await usable(downloaded.bytes)))
+        if (downloaded && (await usable(downloaded.bytes, front.url)))
           cover ??= {
             preparedBytes: downloaded.bytes,
             preparedMime: downloaded.mime,
@@ -818,7 +1043,23 @@ export async function selectAutomaticSource(
     });
     // Available cover evidence can produce a design while retail discovery is
     // pending. Retain the outage and retry; never record retail art as absent.
-    const fallback = await fallbackCover();
+    let fallback: Awaited<ReturnType<typeof fallbackCover>>;
+    try {
+      fallback = await fallbackCover();
+    } catch (coverError) {
+      // A refused or unusable cover cannot stand in for retail discovery that
+      // is only waiting on a provider. Keep the retryable outage, so the
+      // Workflow and later plays keep looking for retail artwork.
+      if (
+        [429, 503].includes(error.status) &&
+        coverError instanceof ArtworkError &&
+        coverError.code === 'artwork_sources_exhausted'
+      ) {
+        error.sourceAttempts = coverError.sourceAttempts;
+        throw error;
+      }
+      throw coverError;
+    }
     return evidenced({
       ...fallback,
       ...([429, 503].includes(error.status)

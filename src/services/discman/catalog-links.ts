@@ -6,7 +6,8 @@
  * (iTunes, rate-limited on shared egress) and the album check (new albums with
  * recorded plays) miss some albums, so every shelf refresh links the shelf's
  * unlinked albums through the catalog matcher (resolve-album.ts). An album the
- * matcher cannot place is retried after LINK_RETRY_DAYS; an admin can pin the
+ * matcher cannot place is retried as soon as a song not yet tried has been
+ * played from it, and otherwise after LINK_RETRY_DAYS; an admin can pin the
  * right id by hand, and automatic matching never replaces a pin.
  */
 
@@ -61,13 +62,32 @@ const eligibleAlbum = (userId: number, validateExisting = false) =>
         AND a.identity_conflict = 0 AND a.is_filtered = 0)`
   );
 
+/**
+ * An unlinked album with a song first played from it after its last check.
+ * The first check runs minutes after the first play, when the only song may be
+ * one the artist released on several albums ("The Christmas Song"); a later
+ * song can identify the album, so it is worth another search before the
+ * cooldown ends. A linked album is validated by its stored id, which a new
+ * song does not change. Insertion time is compared, since a sync can record
+ * an older play.
+ */
+const newSongSinceCheck = sql`${lastfmAlbums.appleMusicId} IS NULL AND EXISTS (SELECT 1 FROM ${lastfmScrobbles} s
+  WHERE s.user_id = ${lastfmAlbums.userId} AND s.album_id = ${lastfmAlbums.id}
+    AND s.album_recorded = 1
+    AND s.created_at > ${lastfmAlbums.catalogLinkCheckedAt}
+    AND NOT EXISTS (SELECT 1 FROM ${lastfmScrobbles} earlier
+      WHERE earlier.user_id = s.user_id AND earlier.album_id = s.album_id
+        AND earlier.track_id = s.track_id
+        AND earlier.created_at <= ${lastfmAlbums.catalogLinkCheckedAt}))`;
+
 const retryDue = (days: number) =>
   or(
     isNull(lastfmAlbums.catalogLinkCheckedAt),
     lt(
       lastfmAlbums.catalogLinkCheckedAt,
       sql.raw(`strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${days} days')`)
-    )
+    ),
+    newSongSinceCheck
   );
 
 /** At most five recent, eligible albums per refresh, newest play first. */
