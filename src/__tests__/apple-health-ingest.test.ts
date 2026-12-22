@@ -204,6 +204,52 @@ describe('Apple Health ingest (/v1/webhooks/apple-health)', () => {
     expect(rows.length).toBe(1);
   });
 
+  it('refreshes search and the feed when a run is corrected', async () => {
+    const original = run(
+      RUN_UUID,
+      '2026-09-05T08:00:00-07:00',
+      '2026-09-05T08:21:00-07:00'
+    );
+    await ingest([original]);
+    const db = drizzle(env.DB);
+    const [before] = await db.select().from(activityFeed);
+    const corrected = {
+      ...run(
+        RUN_UUID.toLowerCase(),
+        '2026-09-05T18:00:00-07:00',
+        '2026-09-05T18:21:00-07:00'
+      ),
+      totalDistance: 5000,
+    };
+    const res = await ingest([corrected]);
+    expect(await res.json()).toMatchObject({ new: 0, updated: 1 });
+    const summary = { title: 'Saturday Evening Run', subtitle: '3.1 mi' };
+    const search = await env.DB.prepare(
+      "SELECT title, subtitle FROM search_index WHERE domain = 'running' AND entity_type = 'activity' AND entity_id = ?"
+    )
+      .bind(String(healthActivityId(RUN_UUID)))
+      .all();
+    expect
+      .soft(search.results)
+      .toEqual([{ ...summary, title: 'saturday evening run' }]);
+    expect(await db.select().from(activityFeed)).toMatchObject([
+      { ...summary, id: before.id, occurredAt: '2026-09-05T18:00:00Z' },
+    ]);
+  });
+
+  it('uses only the last correction in a batch for the feed and search', async () => {
+    const original = run(
+      RUN_UUID,
+      '2026-09-05T08:00:00-07:00',
+      '2026-09-05T08:21:00-07:00'
+    );
+    await ingest([original, { ...original, totalDistance: 5000 }]);
+    expect(await drizzle(env.DB).select().from(activityFeed)).toMatchObject([
+      { subtitle: '3.1 mi' },
+    ]);
+    expect(await searchEntries(healthActivityId(RUN_UUID))).toBe(1);
+  });
+
   it('matches a run Strava already delivered and fills in its heart rate', async () => {
     const db = drizzle(env.DB);
     await db.insert(stravaActivities).values({
