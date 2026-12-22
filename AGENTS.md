@@ -29,6 +29,10 @@ npm run lint:claude  # claudelint (validate agent instruction files)
 npm test             # Vitest
 ```
 
+The `typescript7` package is TypeScript 7, which type checks the API Worker. The root `typescript` package stays on 6
+for typescript-eslint and `scripts/deploy-impact.test.mjs`, so type check with `npm run type-check`. `mcp-server` and
+`apex-worker` use TypeScript 7 only.
+
 ## Agent configuration
 
 - `AGENTS.md` is the canonical cross-agent guide. Claude Code reads it directly, so there is no `CLAUDE.md`.

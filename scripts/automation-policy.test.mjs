@@ -1689,6 +1689,8 @@ function validateRenovate(document, problems) {
         '@stoplight/spectral-cli',
         'drizzle-kit',
         'knip',
+        'typescript',
+        'typescript7',
         'vite',
         'vitest',
         'wrangler',
