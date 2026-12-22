@@ -130,8 +130,8 @@ export async function ingestHealthBatch(
 
   try {
     const changedYears = new Set<number>();
-    const feedItems: FeedItem[] = [];
-    const searchItems: SearchItem[] = [];
+    // Pulso can send the same workout twice in one batch. Keep its last version.
+    const summaries = new Map<number, FeedItem & { userId: number }>();
     const bestEfforts: Parameters<typeof applyPersonalRecords>[1] = [];
     /** Apple Health runs re-sent in this batch, whose old efforts are stale. */
     const replacedActivityIds = new Set<number>();
@@ -153,7 +153,7 @@ export async function ingestHealthBatch(
       const { activity, splits } = run;
 
       const [existing] = await db
-        .select({ id: stravaActivities.id })
+        .select({ sourceId: stravaActivities.sourceId })
         .from(stravaActivities)
         .where(
           and(
@@ -162,6 +162,11 @@ export async function ingestHealthBatch(
           )
         )
         .limit(1);
+
+      // The numeric ID ignores UUID casing, but the feed key uses the stored spelling.
+      if (existing?.sourceId?.toLowerCase() === sample.uuid.toLowerCase()) {
+        activity.sourceId = existing.sourceId;
+      }
 
       if (!existing) {
         // Same run already here from Strava (or another Health source)?
@@ -249,27 +254,17 @@ export async function ingestHealthBatch(
       }
 
       changedYears.add(new Date(activity.startDateLocal).getUTCFullYear());
-      if (existing) {
-        result.updated++;
-      } else {
-        result.new++;
-        const subtitle = activity.distanceMiles.toFixed(1) + ' mi';
-        feedItems.push({
-          domain: 'running',
-          eventType: 'activity',
-          occurredAt: activity.startDateLocal,
-          title: activity.name,
-          subtitle,
-          sourceId: HEALTH_SOURCE + ':' + sample.uuid,
-        });
-        searchItems.push({
-          domain: 'running',
-          entityType: 'activity',
-          entityId: String(activity.stravaId),
-          title: activity.name,
-          subtitle,
-        });
-      }
+      if (existing) result.updated++;
+      else result.new++;
+      summaries.set(activity.stravaId, {
+        userId,
+        domain: 'running',
+        eventType: 'activity',
+        occurredAt: activity.startDateLocal,
+        title: activity.name,
+        subtitle: activity.distanceMiles.toFixed(1) + ' mi',
+        sourceId: HEALTH_SOURCE + ':' + activity.sourceId,
+      });
     }
 
     // Deletions only touch runs that came from Apple Health.
@@ -282,7 +277,6 @@ export async function ingestHealthBatch(
       }
     }
     const deletedActivityIds = new Set<number>();
-    const deletedFeedSourceIds = new Set<string>();
     for (const ids of chunkForSelectIn(deletedIds, 3)) {
       const rows = await db
         .select({
@@ -314,7 +308,7 @@ export async function ingestHealthBatch(
         changedYears.add(new Date(row.startDateLocal).getUTCFullYear());
         deletedActivityIds.add(row.stravaId);
         const feedSourceId = HEALTH_SOURCE + ':' + row.sourceId;
-        deletedFeedSourceIds.add(feedSourceId);
+        summaries.delete(row.stravaId);
         await db.run(
           sql`DELETE FROM search_index WHERE domain = 'running' AND entity_type = 'activity' AND entity_id = ${String(row.stravaId)}`
         );
@@ -356,6 +350,34 @@ export async function ingestHealthBatch(
       await recomputeStats(db, changedYears);
     }
 
+    const feedItems: FeedItem[] = [];
+    const searchItems: SearchItem[] = [];
+    for (const [id, item] of summaries) {
+      const { title, subtitle, occurredAt } = item;
+      searchItems.push({
+        domain: 'running',
+        entityType: 'activity',
+        entityId: String(id),
+        title,
+        subtitle,
+      });
+      // afterSync inserts missing feed rows but skips existing source IDs.
+      if (replacedActivityIds.has(id)) {
+        const updated = await db
+          .update(activityFeed)
+          .set({ title, subtitle, occurredAt })
+          .where(
+            and(
+              eq(activityFeed.userId, userId),
+              eq(activityFeed.domain, 'running'),
+              eq(activityFeed.sourceId, item.sourceId)
+            )
+          );
+        if (updated.meta.changes > 0) continue;
+      }
+      feedItems.push(item);
+    }
+
     await db
       .update(syncRuns)
       .set({
@@ -370,16 +392,7 @@ export async function ingestHealthBatch(
     const changed =
       result.new + result.updated + result.matched + result.deleted;
     if (changed > 0) {
-      // Runs deleted later in the same batch stay out of the feed and search.
-      await afterSync(db, {
-        domain: 'running',
-        feedItems: feedItems.filter(
-          (item) => !deletedFeedSourceIds.has(item.sourceId)
-        ),
-        searchItems: searchItems.filter(
-          (item) => !deletedActivityIds.has(Number(item.entityId))
-        ),
-      });
+      await afterSync(db, { domain: 'running', feedItems, searchItems });
     }
 
     console.log(
