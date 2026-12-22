@@ -1690,7 +1690,6 @@ function validateRenovate(document, problems) {
         'drizzle-kit',
         'knip',
         'typescript',
-        'typescript7',
         'vite',
         'vitest',
         'wrangler',
