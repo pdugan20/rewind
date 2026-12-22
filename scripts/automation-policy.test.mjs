@@ -1194,16 +1194,23 @@ function validateMcpDeploy(document, problems) {
     problems.push('MCP build must wait for exact-head classification');
   }
   const buildRuns = (document.jobs?.build?.steps ?? []).map(stepRun);
-  const freshnessIndex = buildRuns.indexOf('npm run check:web');
-  const buildWebIndex = buildRuns.indexOf('npm run build:web');
   if (
-    freshnessIndex === -1 ||
-    buildWebIndex === -1 ||
-    freshnessIndex >= buildWebIndex
+    !buildRuns.includes('npm run build') ||
+    buildRuns.includes('npm run check:web')
   ) {
     problems.push(
-      'MCP build must fail closed on stale committed UI bundles before rebuilding'
+      'MCP verification must build from source without checking committed bundles'
     );
+  }
+  const deployRuns = (document.jobs?.['deploy-worker']?.steps ?? []).map(
+    stepRun
+  );
+  const generate = deployRuns.indexOf('npm run build:web');
+  if (
+    generate === -1 ||
+    generate >= deployRuns.indexOf('npm exec -- wrangler deploy')
+  ) {
+    problems.push('MCP Worker must generate UI bundles before deployment');
   }
   if (!sameObject(document.jobs?.['publish-npm']?.needs, ['impact', 'build'])) {
     problems.push('MCP publish must retain classification and build gates');
@@ -1428,6 +1435,9 @@ function validateTrustedBoundaries(workflows, sources, problems) {
 }
 
 function validatePackages(rootPackage, mcpPackage, problems) {
+  if (mcpPackage.scripts?.build !== 'npm run build:web && tsc') {
+    problems.push('MCP must generate UI bundles before TypeScript compilation');
+  }
   if (
     !sameObject(rootPackage.engines, {
       node: '>=26.15.1 <27',
@@ -3070,16 +3080,14 @@ test('rejects MCP guard changes that do not evaluate their own workflow', () => 
   assert.ok(problems.some((problem) => problem.includes('its own workflow')));
 });
 
-test('rejects MCP builds that overwrite stale committed UI bundles', () => {
+test('rejects MCP builds that rely on committed UI bundles', () => {
   const mcp = parseYaml(
     readFileSync(join(ROOT, '.github', 'workflows', 'mcp-server.yml'), 'utf8')
   );
-  mcp.jobs.build.steps = mcp.jobs.build.steps.filter(
-    (step) => stepRun(step) !== 'npm run check:web'
-  );
+  mcp.jobs.build.steps.unshift({ run: 'npm run check:web' });
   const problems = [];
   validateMcpDeploy(mcp, problems);
-  assert.ok(problems.some((problem) => problem.includes('stale committed')));
+  assert.ok(problems.some((problem) => problem.includes('committed bundles')));
 });
 
 test('rejects MCP cancellation or checkpoint advancement before every terminal path', () => {

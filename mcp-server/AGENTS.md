@@ -17,13 +17,15 @@ repository-wide conventions.
 Run from `mcp-server/`, or from the root with `npm --prefix mcp-server run <script>`.
 
 ```bash
-npm run build        # tsc into dist/
+npm run build        # generate the UI bundles, then compile into dist/
 npm test             # Vitest
-npm run check:web    # verify the inlined UI bundles are current; build:web regenerates them
+npm run build:web    # regenerate src/ui-bundles.ts after editing web/ during a watch session
 npm run mcp:update   # refresh the manifest snapshot after changing tools, prompts, or resources
 npm run check:docs   # every registered tool, prompt, and resource has a reference page
 npm pack --dry-run   # confirm the published files
 ```
+
+The generated `src/ui-bundles.ts` stays out of Git. Build, test, dev, manifest updates and Worker deployment generate it from the installed dependencies.
 
 ## Rules
 
