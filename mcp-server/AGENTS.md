@@ -31,7 +31,7 @@ The generated `src/ui-bundles.ts` stays out of Git. Build, test, dev, manifest u
 
 - Registrations live in `src/tools/`, `src/prompts.ts`, and `src/resources/`. When one changes,
   update `mcp-manifest.snapshot.json` with `npm run mcp:update` and regenerate the reference
-  pages with `npm run docs:gen-mcp` at the root, in the same change. See
+  pages with the root `docs:gen-mcp` script, in the same change. See
   [docs/MAINTENANCE.md](../docs/MAINTENANCE.md).
 - Don't bump `version` in `package.json` by hand. release-please opens the release PR and
   updates it with `.release-please-manifest.json`; CI fails on drift between the two.
