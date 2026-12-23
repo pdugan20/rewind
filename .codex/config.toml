@@ -1,0 +1,37 @@
+# Load only the plugins this project uses. Connections such as Linear and GitHub stay available.
+[plugins._default]
+enabled = false
+
+[plugins."coderabbit@openai-curated-remote"]
+enabled = true
+
+[plugins."cloud-environment@openai-curated-remote"]
+enabled = true
+
+[plugins."plugin-management@openai-curated-remote"]
+enabled = true
+
+[plugins."visualize@openai-curated-remote"]
+enabled = true
+
+[plugins."openai-developers@openai-curated-remote"]
+enabled = true
+
+[plugins."cloudflare@cloudflare"]
+enabled = true
+
+[plugins."mintlify@mintlify-marketplace"]
+enabled = true
+
+# Local skill groups. A machine without them ignores these.
+[plugins."every-project@skill-groups"]
+enabled = true
+
+[plugins."interface@skill-groups"]
+enabled = true
+
+[plugins."photo-repair@skill-groups"]
+enabled = true
+
+[plugins."mintlify-docs@skill-groups"]
+enabled = true

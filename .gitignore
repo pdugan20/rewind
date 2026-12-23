@@ -12,7 +12,8 @@ coverage/
 .claude/settings.local.json
 .claude/worktrees/
 .claude/scheduled_tasks.lock
-.codex/
+.codex/*
+!.codex/config.toml
 scripts/**/.*.json
 scripts/**/.tmp-sql.sql
 scripts/**/*.csv
