@@ -1,0 +1,29 @@
+{
+  "semi": true,
+  "trailingComma": "es5",
+  "singleQuote": true,
+  "printWidth": 80,
+  "tabWidth": 2,
+  "useTabs": false,
+  "endOfLine": "lf",
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    "node_modules",
+    "dist",
+    ".wrangler",
+    "coverage",
+    "*.log",
+    ".env",
+    ".dev.vars",
+    "migrations",
+    "openapi.snapshot.json",
+    "docs-mintlify/openapi.json",
+    "mcp-server/mcp-manifest.snapshot.json",
+    "docs-mintlify/reference/mcp-tools/",
+    "mcp-server/CHANGELOG.md",
+    "docs/projects/apple-music-enrichment/TRACKER.md",
+    "*.toml",
+    "*.astro",
+    "docs/projects/"
+  ]
+}
