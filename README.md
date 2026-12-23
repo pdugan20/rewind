@@ -39,7 +39,7 @@ npm run dev          # Start local dev server
 npm run deploy       # Deploy to Cloudflare Workers
 npm test             # Vitest
 npm run type-check   # TypeScript strict mode
-npm run lint         # ESLint
+npm run lint         # Oxlint
 npm run db:generate  # Generate Drizzle migrations
 npm run db:migrate   # Apply migrations locally
 ```

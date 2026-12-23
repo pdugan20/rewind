@@ -23,15 +23,14 @@ npm run db:generate  # Generate Drizzle migrations from schema changes
 npm run db:migrate   # Apply migrations to local D1
 npm run db:remote    # Apply migrations to remote D1
 npm run db:studio    # Open Drizzle Studio (local D1)
-npm run lint         # ESLint
-npm run format       # Prettier
+npm run lint         # Oxlint
+npm run format       # Oxfmt
 npm run lint:claude  # claudelint (validate agent instruction files)
 npm test             # Vitest
 ```
 
-The `typescript7` package is TypeScript 7, which type checks the API Worker. The root `typescript` package stays on 6
-for typescript-eslint and `scripts/deploy-impact.test.mjs`, so type check with `npm run type-check`. `mcp-server` and
-`apex-worker` use TypeScript 7 only.
+TypeScript 7 type checks everything. `typescript6` is only for the parser in `scripts/deploy-impact.test.mjs`, which uses the
+version 6 API. `lint/drizzle.mjs` holds the Oxlint rules that block a delete or update with no `where`.
 
 ## Agent configuration
 
