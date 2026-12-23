@@ -99,7 +99,7 @@
     "@mozilla/readability": "^0.6.0",
     "@stoplight/spectral-cli": "^6.16.2",
     "@types/jsdom": "^28.0.1",
-    "claude-code-lint": "0.7.0",
+    "claude-code-lint": "1.1.0",
     "drizzle-kit": "^0.31.10",
     "fit-file-parser": "^2.3.3",
     "husky": "^9.1.7",

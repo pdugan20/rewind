@@ -1,0 +1,7 @@
+{
+  "extends": "claudelint:recommended",
+  "rules": {
+    "skill-command-path-not-found": "error",
+    "claude-md-file-reference-invalid": "off"
+  }
+}

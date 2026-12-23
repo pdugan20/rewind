@@ -1448,8 +1448,8 @@ function validatePackages(rootPackage, mcpPackage, problems) {
   }
   if (rootPackage.packageManager !== 'npm@11.5.2')
     problems.push('root packageManager must pin npm 11.5.2');
-  if (rootPackage.devDependencies?.['claude-code-lint'] !== '0.7.0') {
-    problems.push('claude-code-lint must be exact 0.7.0');
+  if (rootPackage.devDependencies?.['claude-code-lint'] !== '1.1.0') {
+    problems.push('claude-code-lint must be exact 1.1.0');
   }
   if (rootPackage.dependencies?.yaml !== '2.9.0')
     problems.push('yaml must be exact 2.9.0');
