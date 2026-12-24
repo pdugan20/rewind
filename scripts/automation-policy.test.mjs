@@ -41,7 +41,7 @@ const STABLE_SEMVER_CURRENT_VERSION =
 const ACTION_PINS = new Map([
   [
     'pdugan20/.github/.github/workflows/hygiene.yml',
-    'pdugan20/.github/.github/workflows/hygiene.yml@0be95172c841b784e0e2885d2426015a2677318b # v1.4.0',
+    'pdugan20/.github/.github/workflows/hygiene.yml@4ebafa22556380cb39f49c40fecccb7deb82ab7d # v1.6.0',
   ],
   [
     'pdugan20/.github/actions/schedule-watch',
@@ -1945,7 +1945,7 @@ function validateRepository(root) {
       },
       jobs: {
         hygiene: {
-          uses: 'pdugan20/.github/.github/workflows/hygiene.yml@0be95172c841b784e0e2885d2426015a2677318b',
+          uses: 'pdugan20/.github/.github/workflows/hygiene.yml@4ebafa22556380cb39f49c40fecccb7deb82ab7d',
         },
       },
     })
