@@ -1,34 +1,33 @@
 ---
 name: add-media
-description: This skill should be used when the user asks to "add a movie", "add a vinyl", "add to my collection", "add physical media", "add a Blu-ray", "add a CD", or "bought these records". It handles both movies (via TMDb/Trakt) and music (via Discogs).
+description: Adds movies and music to Patrick's Rewind collection, and looks up TMDb and Discogs IDs and details. Use when the user asks to "add a movie", "add a vinyl", "add physical media", "add a Blu-ray", "add a CD" or "bought these records", or to "search TMDb", "search Discogs", "look up a film", "find a record" or "what's the TMDb ID for".
 ---
 
-# Add Physical Media
+# Add or look up media
 
-Add physical media items to the Rewind collection. Supports two domains:
+- **Movies** (Blu-ray, 4K UHD, DVD) resolve through TMDb, sync to Trakt and are stored in Rewind.
+- **Music** (vinyl, CD, cassette) resolves through Discogs, is added to the Discogs collection and is stored in Rewind.
 
-- **Movies** (Blu-ray, 4K UHD, DVD) -- resolved via TMDb, synced to Trakt, stored locally
-- **Music** (Vinyl, CD, Cassette) -- resolved via Discogs, added to Discogs collection, stored locally
+A request that only looks something up never writes. Use the searches in
+[references/lookup.md](references/lookup.md), show the results in a table and stop.
 
-Treat a user request that names the items to add as authorization for those exact additions. Otherwise, preview the parsed items and formats and obtain approval before sending any production POST request. Never expose keys from `.dev.vars` in output.
+A request that names the items to add authorizes those exact additions. Otherwise, show the parsed items and
+formats and get approval before sending any production POST request. Never show keys from `.dev.vars` in output.
 
 ## Setup
 
-Read the admin API key from `.dev.vars` (the `REWIND_ADMIN_KEY` line). Read the `TMDB_API_KEY` line as well for fallback movie searches. All API calls go to `https://api.rewind.rest/v1`.
+Read keys from `.dev.vars`. Adding uses `REWIND_ADMIN_KEY`. Lookups use `TMDB_API_KEY` and
+`DISCOGS_PERSONAL_TOKEN`. Rewind calls go to `https://api.rewind.rest/v1`.
 
-## Parsing Input
+## Read the request
 
-Extract items from freeform input -- pasted order receipts, comma-separated lists, or single items. Strip prices, quantities, and other noise. Identify each item's domain:
+Pull items out of receipts, lists or single titles. Drop prices and quantities. Work out whether each one is a
+movie or music from its format, title or artist, and ask when it's unclear. If most items share a format, use it as
+the default and point out the exceptions.
 
-- **Movie indicators**: Blu-ray, 4K, UHD, DVD, HD-DVD, digital, or obviously a film title
-- **Music indicators**: vinyl, LP, CD, cassette, record, or obviously an album/artist
-- Ask the user if the domain is unclear
+Confirm the list first when there are more than 5 items.
 
-Determine the default format from context. If most items share a format, apply it as the default and only note exceptions.
-
-## Adding Movies
-
-Endpoint: `POST /admin/collecting/media`
+## Add a movie
 
 ```bash
 curl -s -X POST https://api.rewind.rest/v1/admin/collecting/media \
@@ -37,27 +36,14 @@ curl -s -X POST https://api.rewind.rest/v1/admin/collecting/media \
   -d '{"title":"<title>","year":<year>,"media_type":"<format>"}'
 ```
 
-**Required field**: `media_type` -- one of: `bluray`, `uhd_bluray`, `dvd`, `hddvd`, `digital`
+`media_type` is required. Identify the movie with `tmdb_id`, `imdb_id` or `title`. `resolution`, `hdr`, `audio` and
+`audio_channels` are optional. The accepted values are in [references/lookup.md](references/lookup.md).
 
-**Identification** (at least one required): `tmdb_id`, `imdb_id`, or `title` (with optional `year`)
+Always send `year` when you know it. With a year, the API takes the first match without asking, so compare the title
+and year in the response with what the user asked for. Without one, several matches return `status: "ambiguous"` and a
+list of candidates.
 
-**Optional fields**: `resolution`, `hdr`, `audio`, `audio_channels`
-
-**Format mapping**:
-
-- "4K UHD", "4K UHD+Blu-ray Combo", "UHD" -> `uhd_bluray`
-- "Blu-ray" -> `bluray`
-- "DVD" -> `dvd`
-
-### Handling Ambiguous Matches
-
-When the response returns `status: "ambiguous"`, show the candidates to the user and re-call with `tmdb_id`. When the matched title looks wrong (different film entirely), fall back to a direct TMDb search. See [references/disambiguation.md](./references/disambiguation.md) for the TMDb search pattern.
-
-Always include `year` when known to reduce ambiguity.
-
-## Adding Music
-
-Endpoint: `POST /admin/collecting/vinyl`
+## Add music
 
 ```bash
 curl -s -X POST https://api.rewind.rest/v1/admin/collecting/vinyl \
@@ -66,17 +52,11 @@ curl -s -X POST https://api.rewind.rest/v1/admin/collecting/vinyl \
   -d '{"title":"<title>","artist":"<artist>","year":<year>}'
 ```
 
-**Identification** (at least one approach): `discogs_id` directly, or `title`/`artist` (with optional `year`)
+This endpoint takes every music format. Send `discogs_id`, or `title` and `artist` with an optional `year`. As with
+movies, sending a year returns the first match, so check the pressing in the response.
 
-When ambiguous, show candidates and re-call with `discogs_id`. Include `artist` whenever possible for better search precision.
+## Finish
 
-## Usage
-
-1. Parse all items and confirm the list with the user if adding more than 5 items
-2. Run independent API calls in parallel (batch all movie adds together, all music adds together)
-3. Handle disambiguation interactively -- show candidates, get user input, retry
-4. Report results in a table: title, format, status (added/error/already existed)
-
-## Additional Resources
-
-- [references/disambiguation.md](references/disambiguation.md) -- TMDb and Discogs fallback search patterns, enum values for movie metadata fields
+1. When a match is ambiguous or wrong, show the candidates. If the right one isn't there, search directly. Then call
+   the endpoint again with `tmdb_id` or `discogs_id`.
+2. Report a table with title, format and status, which is added, already there or failed.
