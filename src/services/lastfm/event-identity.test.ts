@@ -29,6 +29,8 @@ import type { LastfmClient } from './client.js';
 import { loadFilters } from './filters.js';
 import { scrobbleAlbumId } from '../../lib/scrobble-album.js';
 
+const provenMusic = async () => 'music' as const;
+
 describe('event album identity', () => {
   let db: Database;
   beforeAll(setupTestDb);
@@ -137,7 +139,8 @@ describe('event album identity', () => {
           raw('Soundtrack', 1780000000),
           raw('Greatest Hits', 1780000100),
           raw('Other release', 1780000200),
-        ])
+        ]),
+        provenMusic
       );
       const albums = await db.select().from(lastfmAlbums);
       const own = (name: string) =>
@@ -179,8 +182,8 @@ describe('event album identity', () => {
       raw('Original', 1780000100),
       raw('', 1780000200),
     ];
-    const first = await syncRecentScrobbles(db, client(events));
-    const replay = await syncRecentScrobbles(db, client(events));
+    const first = await syncRecentScrobbles(db, client(events), provenMusic);
+    const replay = await syncRecentScrobbles(db, client(events), provenMusic);
     expect(first.count).toBe(3);
     expect(replay.count).toBe(0);
     const [track] = await db.select().from(lastfmTracks);
@@ -275,7 +278,8 @@ describe('event album identity', () => {
   it('backfill also snapshots the reported album', async () => {
     await backfillScrobbles(
       db,
-      client([raw('Backfilled release', 1780000000)])
+      client([raw('Backfilled release', 1780000000)]),
+      provenMusic
     );
     const [event] = await db.select().from(lastfmScrobbles);
     expect(event.albumRecorded).toBe(1);

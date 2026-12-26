@@ -40,6 +40,7 @@ import { images } from '../db/schema/system.js';
 import { LastfmClient } from '../services/lastfm/client.js';
 import type { LastfmPeriod } from '../services/lastfm/client.js';
 import { loadFilters, isFiltered } from '../services/lastfm/filters.js';
+import { storedArtist } from '../services/lastfm/admission.js';
 import {
   enrichArtistBio,
   type SimilarArtistEntry,
@@ -1794,25 +1795,37 @@ listening.openapi(nowPlayingRoute, async (c) => {
         continue;
       }
 
+      // Sync stores a song only once it is proven to be music, so a song with
+      // no stored row is not public yet.
+      const stored = await storedArtist(
+        db,
+        artistName,
+        candidate.artist.mbid || null
+      );
+      if (stored.isFiltered || stored.ids.length === 0) continue;
       const [row] = await db
         .select({
           id: lastfmArtists.id,
           name: lastfmArtists.name,
           appleMusicUrl: lastfmArtists.appleMusicUrl,
-          isFiltered: lastfmArtists.isFiltered,
         })
-        .from(lastfmArtists)
-        .where(eq(lastfmArtists.name, artistName))
+        .from(lastfmTracks)
+        .innerJoin(lastfmArtists, eq(lastfmTracks.artistId, lastfmArtists.id))
+        .leftJoin(lastfmAlbums, eq(lastfmTracks.albumId, lastfmAlbums.id))
+        .where(
+          and(
+            eq(lastfmTracks.userId, 1),
+            inArray(lastfmTracks.artistId, stored.ids),
+            eq(lastfmTracks.name, candidate.name),
+            eq(lastfmTracks.isFiltered, 0),
+            or(isNull(lastfmAlbums.id), eq(lastfmAlbums.isFiltered, 0))
+          )
+        )
         .limit(1);
-
-      if (row?.isFiltered === 1) {
-        continue;
-      }
+      if (!row) continue;
 
       latestTrack = candidate;
-      artist = row
-        ? { id: row.id, name: row.name, appleMusicUrl: row.appleMusicUrl }
-        : undefined;
+      artist = row;
       break;
     }
 

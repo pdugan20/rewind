@@ -16,7 +16,7 @@ import {
 import { syncRuns } from '../../db/schema/system.js';
 import { LastfmClient, LASTFM_PERIODS } from './client.js';
 import type { LastfmPeriod } from './client.js';
-import { normalizeScrobble } from './transforms.js';
+import { normalizeScrobble, type NormalizedScrobble } from './transforms.js';
 import {
   hasNumberedAudiobookSignature,
   isFiltered,
@@ -29,7 +29,16 @@ import { cleanArtistName } from '../images/sources/utils.js';
 import { scrobbleAlbumId } from '../../lib/scrobble-album.js';
 import { resolveGenre } from './genres.js';
 import { findArtistByName } from './artist-identity.js';
-import { isAppleBooksAudiobook } from '../itunes/audiobook.js';
+import {
+  clearHeldPlays,
+  holdUnprovenPlay,
+  isStoredAlbum,
+  isStoredTrack,
+  memoizeMusicCheck,
+  provenHeldPlays,
+  storedArtist,
+  type MusicCheck,
+} from './admission.js';
 
 // Exported so the album-attribution-repair test suite can assert the
 // MBID-first lookup behavior — anchors the canonical Various Artists
@@ -377,12 +386,15 @@ interface ScrobbleSyncResult {
 
 export async function syncRecentScrobbles(
   db: Database,
-  client: LastfmClient
+  client: LastfmClient,
+  musicCheck: MusicCheck
 ): Promise<ScrobbleSyncResult> {
   const runId = await startSyncRun(db, 'scrobbles');
   const playedAlbum = playedAlbumResolver(db);
   let totalSynced = 0;
   let totalFiltered = 0;
+  let totalHeld = 0;
+  const checkMusic = memoizeMusicCheck(musicCheck);
   const detectedAudiobookArtistKeys = new Set<string>();
   const autoFilteredAudiobookArtistKeys = new Set<string>();
   const cascadedAudiobookArtistKeys = new Set<string>();
@@ -496,25 +508,26 @@ export async function syncRecentScrobbles(
     // Add 1 second to avoid re-fetching the last scrobble
     const from = lastTimestamp ? lastTimestamp + 1 : undefined;
 
-    let page = 1;
+    // Held plays that are now proven go through the same steps as new ones,
+    // as a page of their own before the first page from Last.fm.
+    const released = await provenHeldPlays(db, checkMusic);
+    let page = released.length > 0 ? 0 : 1;
     let totalPages = 1;
 
     while (page <= totalPages) {
-      const response = await client.getRecentTracks({
-        limit: 200,
-        page,
-        from,
-      });
+      let tracks: NormalizedScrobble[] = released;
+      if (page > 0) {
+        const response = await client.getRecentTracks({
+          limit: 200,
+          page,
+          from,
+        });
+        totalPages = parseInt(response.recenttracks['@attr'].totalPages);
+        tracks = (response.recenttracks.track ?? []).map(normalizeScrobble);
+        if (tracks.length === 0) break;
+      }
 
-      const attr = response.recenttracks['@attr'];
-      totalPages = parseInt(attr.totalPages);
-
-      const tracks = response.recenttracks.track;
-      if (!tracks || tracks.length === 0) break;
-
-      for (const rawTrack of tracks) {
-        const track = normalizeScrobble(rawTrack);
-
+      for (const track of tracks) {
         // Skip now-playing tracks (no timestamp)
         if (track.isNowPlaying || !track.scrobbledAt) continue;
 
@@ -584,6 +597,12 @@ export async function syncRecentScrobbles(
           continue;
         }
 
+        // Nothing is stored for a new song until it is proven to be music.
+        if (await holdUnprovenPlay(db, track, checkMusic)) {
+          totalHeld++;
+          continue;
+        }
+
         const artist = await upsertArtist(
           db,
           track.artistName,
@@ -618,7 +637,6 @@ export async function syncRecentScrobbles(
         // Tag new artists with genres from Last.fm
         let audiobookDetected = false;
         if (artist.isNew) {
-          let hasTags = false;
           try {
             const tagResponse = await client.getArtistTopTags(track.artistName);
             const rawTags = tagResponse.toptags.tag.map((t) => ({
@@ -626,7 +644,6 @@ export async function syncRecentScrobbles(
               count: t.count,
             }));
             const { genre, normalizedTags } = resolveGenre(rawTags);
-            hasTags = rawTags.length > 0;
 
             // Auto-detect audiobook artists from Last.fm tags
             audiobookDetected = hasAudiobookTags(rawTags);
@@ -641,15 +658,6 @@ export async function syncRecentScrobbles(
               .where(eq(lastfmArtists.id, artist.id));
           } catch {
             // Non-fatal -- artist still gets created, tags can be backfilled later
-          }
-
-          // A single-file audiobook credited to an untagged name looks like
-          // a one-track album. Ask Apple's catalog before admitting it.
-          if (!audiobookDetected && !hasTags && track.albumName) {
-            audiobookDetected = await isAppleBooksAudiobook(
-              track.artistName,
-              track.albumName
-            );
           }
         }
 
@@ -721,9 +729,16 @@ export async function syncRecentScrobbles(
         }
       }
 
+      if (page === 0)
+        await clearHeldPlays(
+          db,
+          released.map((play) => play.heldId)
+        );
       page++;
     }
 
+    if (totalHeld > 0)
+      console.log(`[SYNC] Held ${totalHeld} plays not proven to be music`);
     await completeSyncRun(
       db,
       runId,
@@ -731,6 +746,7 @@ export async function syncRecentScrobbles(
       JSON.stringify({
         lastScrobbleTimestamp: lastSeenTimestamp,
         filtered: totalFiltered,
+        held: totalHeld,
       })
     );
 
@@ -943,6 +959,10 @@ async function syncTopArtistsForPeriod(
   const seenArtistIds = new Set<number>();
 
   for (const item of artists) {
+    // Top lists rank stored history. They never add an unproven artist.
+    const stored = await storedArtist(db, item.name, item.mbid || null);
+    if (stored.ids.length === 0) continue;
+
     const { id: artistId } = await upsertArtist(
       db,
       item.name,
@@ -1011,6 +1031,13 @@ async function syncTopAlbumsForPeriod(
   const seenAlbumIds = new Set<number>();
 
   for (const item of albums) {
+    const stored = await storedArtist(
+      db,
+      item.artist.name,
+      item.artist.mbid || null
+    );
+    if (!(await isStoredAlbum(db, stored.ids, item.name))) continue;
+
     const { id: artistId } = await upsertArtist(
       db,
       item.artist.name,
@@ -1084,6 +1111,13 @@ async function syncTopTracksForPeriod(
   const seenTrackIds = new Set<number>();
 
   for (const item of tracks) {
+    const stored = await storedArtist(
+      db,
+      item.artist.name,
+      item.artist.mbid || null
+    );
+    if (!(await isStoredTrack(db, stored.ids, item.name))) continue;
+
     const { id: artistId } = await upsertArtist(
       db,
       item.artist.name,
@@ -1211,8 +1245,10 @@ export async function syncUserStats(
  */
 export async function backfillScrobbles(
   db: Database,
-  client: LastfmClient
+  client: LastfmClient,
+  musicCheck: MusicCheck
 ): Promise<number> {
+  const checkMusic = memoizeMusicCheck(musicCheck);
   const runId = await startSyncRun(db, 'backfill');
   const playedAlbum = playedAlbumResolver(db);
   let totalSynced = 0;
@@ -1251,6 +1287,7 @@ export async function backfillScrobbles(
         ) {
           continue;
         }
+        if (await holdUnprovenPlay(db, track, checkMusic)) continue;
 
         const artist = await upsertArtist(
           db,
@@ -1429,6 +1466,7 @@ export async function syncListening(
       | 'artist_tags'
       | 'artist_bios'
       | 'artist_similar';
+    musicCheck: MusicCheck;
   }
 ): Promise<{ itemsSynced: number; remaining?: number }> {
   // Load filter rules from DB into memory for this sync run
@@ -1440,7 +1478,7 @@ export async function syncListening(
 
   switch (options.type) {
     case 'scrobbles': {
-      const result = await syncRecentScrobbles(db, client);
+      const result = await syncRecentScrobbles(db, client, options.musicCheck);
       totalSynced = result.count;
       collectListeningItems(result, feedItems, searchItems);
       break;
@@ -1453,10 +1491,14 @@ export async function syncListening(
       totalSynced = 1;
       break;
     case 'backfill':
-      totalSynced = await backfillScrobbles(db, client);
+      totalSynced = await backfillScrobbles(db, client, options.musicCheck);
       break;
     case 'full': {
-      const scrobbleResult = await syncRecentScrobbles(db, client);
+      const scrobbleResult = await syncRecentScrobbles(
+        db,
+        client,
+        options.musicCheck
+      );
       totalSynced += scrobbleResult.count;
       collectListeningItems(scrobbleResult, feedItems, searchItems);
       totalSynced += await syncTopLists(db, client);

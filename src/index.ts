@@ -31,6 +31,7 @@ import {
 import discman from './routes/discman.js';
 import { refreshDiscman } from './services/discman/refresh.js';
 import { syncListening } from './services/lastfm/sync.js';
+import { appleMusicCheck } from './services/lastfm/admission.js';
 import { retryPendingWebhookEvents } from './services/strava/webhook.js';
 import { syncWatching } from './services/plex/sync.js';
 import { syncLetterboxd } from './services/letterboxd/sync.js';
@@ -151,6 +152,7 @@ export default {
   ): Promise<void> {
     console.log(`[SYNC] Cron triggered: ${event.cron}`);
     const db = createDb(env.DB);
+    const musicCheck = appleMusicCheck(env.APPLE_MUSIC_DEVELOPER_TOKEN);
 
     switch (event.cron) {
       case '* * * * *': {
@@ -178,7 +180,7 @@ export default {
           afterListeningSync(
             env,
             ctx,
-            syncListening(db, client, { type: 'scrobbles' })
+            syncListening(db, client, { type: 'scrobbles', musicCheck })
           )
             .then(() =>
               // Image failures must not hold back the shelf rebuild.
@@ -215,8 +217,14 @@ export default {
         ctx.waitUntil(
           (async () => {
             try {
-              await syncListening(db, lastfmClient, { type: 'top_lists' });
-              await syncListening(db, lastfmClient, { type: 'stats' });
+              await syncListening(db, lastfmClient, {
+                type: 'top_lists',
+                musicCheck,
+              });
+              await syncListening(db, lastfmClient, {
+                type: 'stats',
+                musicCheck,
+              });
               await processListeningImages(db, env);
             } catch (err) {
               console.log(

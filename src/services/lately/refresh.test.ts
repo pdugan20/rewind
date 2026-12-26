@@ -382,8 +382,7 @@ describe('prepared Lately refresh', () => {
       album: album.name,
       scrobbled_at: new Date(base).toISOString(),
     });
-    expect(card?.track_id).toBeNull();
-    expect(card?.image).toBeNull();
+    expect(card).toBeNull();
   });
 
   it('bounds and validates exclusion configuration before querying', () => {
@@ -395,6 +394,7 @@ describe('prepared Lately refresh', () => {
   });
 
   it('rebuilds corrupt saved state without resetting its publication revision', async () => {
+    await seedMusic();
     await db.insert(latelySnapshots).values({
       userId: 1,
       revision: 9,
@@ -529,7 +529,11 @@ describe('prepared Lately refresh', () => {
   });
 
   it('bounds the artwork wait across consecutive songs and detects artwork ready on a later tick', async () => {
-    await seedMusic();
+    const { artist } = await seedMusic();
+    await db.insert(lastfmTracks).values([
+      { name: 'New Song', artistId: artist.id },
+      { name: 'Another Song', artistId: artist.id },
+    ]);
     let body = response();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       Response.json(body)
@@ -556,15 +560,11 @@ describe('prepared Lately refresh', () => {
       name: 'Another Song',
       image: null,
     });
-    const [artist] = await db.select().from(lastfmArtists);
     const [album] = await db
       .insert(lastfmAlbums)
       .values({ name: 'Pending Album', artistId: artist.id })
       .returning();
     await seedImage('listening', 'albums', album.id);
-    await db
-      .insert(lastfmTracks)
-      .values({ name: 'Another Song', artistId: artist.id, albumId: album.id });
     now += 60_000;
     await refreshLately(testEnv);
     expect((await snapshot()).music?.image?.cdn_url).toContain('v=2');
@@ -627,6 +627,18 @@ describe('prepared Lately refresh', () => {
     });
     expect(await snapshot()).toMatchObject({ music: null, movie: null });
   });
+
+  it.each(['Libby--Open', 'A Quiet History'])(
+    'never publishes %s, a book sync has not stored',
+    async (name) => {
+      await seedMusic();
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json(response(name, 'Some Historian', 'A Quiet History'))
+      );
+      await refreshLately(testEnv);
+      expect((await snapshot()).music?.name).toBe('First Song');
+    }
+  );
 
   it('skips audiobook filename signatures and isolated user data', async () => {
     await seedMusic();

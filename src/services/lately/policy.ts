@@ -1,3 +1,5 @@
+import { LIBBY_FILE } from '../lastfm/filters.js';
+
 // The provider credentials and existing ingestion belong to this owner. Do not
 // populate other users' snapshots from these globally configured credentials.
 export const LATELY_OWNER_ID = 1;
@@ -42,7 +44,7 @@ export function isPublicMusic(name: string, album: string | null): boolean {
       return false;
   }
   return !(
-    /^libby--open-/i.test(name) ||
+    LIBBY_FILE.test(name.trim()) ||
     /-\s*(?:part|track)\s+\d+$/i.test(name) ||
     /\s\(\d+\)$/.test(name)
   );

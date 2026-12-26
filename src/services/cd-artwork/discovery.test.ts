@@ -254,14 +254,22 @@ describe('listening sync integration', () => {
     await identity();
     const db = createDb(runtime.DB),
       source = client();
-    expect((await syncRecentScrobbles(db, source)).count).toBe(1);
-    expect((await syncRecentScrobbles(db, source)).count).toBe(0);
+    expect(
+      (await syncRecentScrobbles(db, source, async () => 'music')).count
+    ).toBe(1);
+    expect(
+      (await syncRecentScrobbles(db, source, async () => 'music')).count
+    ).toBe(0);
     expect(await checks()).toHaveLength(1);
   });
   it('a partially failed sync preserves the admitted play and pending check', async () => {
     await identity();
     await expect(
-      syncRecentScrobbles(createDb(runtime.DB), client(true))
+      syncRecentScrobbles(
+        createDb(runtime.DB),
+        client(true),
+        async () => 'music'
+      )
     ).rejects.toThrow('synthetic upstream failure');
     expect(await checks()).toHaveLength(1);
     expect((await checks())[0].dispatched_at).toBeNull();

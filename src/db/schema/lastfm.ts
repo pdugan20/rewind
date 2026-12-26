@@ -395,6 +395,38 @@ export const lastfmAlbumTracks = sqliteTable(
   ]
 );
 
+// Plays not yet proven to be music. Never read by a public route; see
+// services/lastfm/admission.ts.
+export const lastfmHeldPlays = sqliteTable(
+  'lastfm_held_plays',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: integer('user_id').notNull().default(1),
+    artistName: text('artist_name').notNull(),
+    artistMbid: text('artist_mbid'),
+    albumName: text('album_name').notNull(),
+    albumMbid: text('album_mbid'),
+    trackName: text('track_name').notNull(),
+    trackMbid: text('track_mbid'),
+    trackUrl: text('track_url').notNull(),
+    scrobbledAt: text('scrobbled_at').notNull(),
+    heldAt: text('held_at').notNull(),
+    nextCheckAt: text('next_check_at'),
+  },
+  (table) => [
+    uniqueIndex('idx_lastfm_held_plays_play').on(
+      table.userId,
+      table.artistName,
+      table.trackName,
+      table.scrobbledAt
+    ),
+    index('idx_lastfm_held_plays_next_check').on(
+      table.userId,
+      table.nextCheckAt
+    ),
+  ]
+);
+
 // One prepared recent-albums shelf per owner (GET /v1/listening/discman),
 // rebuilt after each scrobble sync. See services/discman/snapshot.ts.
 export const listeningDiscmanSnapshots = sqliteTable(
