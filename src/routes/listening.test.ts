@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import { env, SELF } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/d1';
 import { setupTestDb, createTestApiKey } from '../test-helpers.js';
@@ -470,6 +470,57 @@ describe('listening routes', () => {
       const body = (await res.json()) as any;
       expect(body.data).toBeDefined();
       expect('compare' in body).toBe(false);
+    });
+  });
+
+  describe('GET /v1/listening/now-playing', () => {
+    it('skips a playing book that sync has not stored', async () => {
+      const token = await createTestApiKey({ name: 'now-playing' });
+      const db = drizzle(env.DB);
+      const [artist] = await db
+        .insert(lastfmArtists)
+        .values({ name: 'Some Band' })
+        .returning();
+      await db
+        .insert(lastfmTracks)
+        .values({ name: 'Real Song', artistId: artist.id });
+      const track = (name: string, credit: string, extra: object) => ({
+        name,
+        artist: { mbid: '', '#text': credit },
+        album: { mbid: '', '#text': name },
+        url: 'https://last.fm/test',
+        image: [],
+        ...extra,
+      });
+      const fetcher = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () =>
+          Response.json({
+            recenttracks: {
+              '@attr': { totalPages: '1' },
+              track: [
+                track('A Quiet History', 'Some Historian', {
+                  '@attr': { nowplaying: 'true' },
+                }),
+                track('Real Song', 'Some Band', {
+                  date: { uts: '1786225450', '#text': '' },
+                }),
+              ],
+            },
+          })
+        );
+      try {
+        const response = await SELF.fetch(
+          'https://test/v1/listening/now-playing',
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        expect(await response.json()).toMatchObject({
+          is_playing: false,
+          track: { name: 'Real Song', artist: { id: artist.id } },
+        });
+      } finally {
+        fetcher.mockRestore();
+      }
     });
   });
 

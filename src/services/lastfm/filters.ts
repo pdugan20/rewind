@@ -114,12 +114,16 @@ export function hasNumberedAudiobookSignature(item: FilterableItem): boolean {
   );
 }
 
+/** libby-downloader names a book's file "Libby--Open", alone or with a suffix. */
+export const LIBBY_FILE = /^libby--open(?:-|$)/i;
+
 export function isAudiobook(item: FilterableItem): boolean {
   const artistLower = item.artistName.toLowerCase();
   const albumLower = (item.albumName ?? '').toLowerCase();
   const trackLower = (item.trackName ?? '').toLowerCase();
   const trackName = item.trackName ?? '';
 
+  if (LIBBY_FILE.test(trackName.trim())) return true;
   if (hasNumberedAudiobookSignature(item)) return true;
 
   for (const rule of getFilters()) {

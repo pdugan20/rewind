@@ -159,6 +159,9 @@ export async function musicCard(
     )
   )
     return null;
+  // Sync stores a song only once it is proven to be music. Until then it is
+  // not public, whatever Last.fm reports.
+  if (!results.some((row) => row.track_id !== null)) return null;
   const row = results[0];
   const filed = row?.album_id ? await filedAlbum(db, row.album_id) : null;
   if (filed?.album_filtered) return null;

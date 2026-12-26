@@ -137,11 +137,22 @@ Artist-scoped exact matches:
 ### Audiobook Detection
 
 - Artist list: Stephen King, Thomas Pynchon, Hunter S. Thompson, Andy Weir, etc.
-- Track patterns: `libby--open-` (Libby app tracks)
+- Track patterns: `libby--open`, alone or with a suffix (libby-downloader files)
 - Regex patterns: `- Part \d+`, `- Track \d+`, `- \d{2,3}$`, trailing ` (\d+)`
 - Numbered Prologue/Plex files: a `006 - ` or `(03 of 21) - ` counter followed by the album title
 - Last.fm tags: new artists tagged audiobook, spoken word, literature, fiction and similar
-- Apple catalog: a new artist with no Last.fm tags is filtered when the played album matches an Apple Books audiobook title and Apple Music lists no artist by that name. This catches single-file audiobooks scrobbled as one track named after the book. Lookup failures admit the play.
+
+These rules only recognize books whose shape they already know, so they can't keep every book out. The check below does that.
+
+### Proof That a New Song Is Music
+
+`src/services/lastfm/admission.ts` runs before anything is stored. A song Rewind has never stored must be in Apple Music's catalog, by the same artist, before it enters the listening history. A play without that proof goes to `lastfm_held_plays`, which no public route reads. A failed lookup or a missing `APPLE_MUSIC_DEVELOPER_TOKEN` also holds the play.
+
+- Held songs are checked again daily for 30 days, or hourly after a failed lookup. Once proven, their plays enter the history with their original times.
+- The Lately card and `/listening/now-playing` show only stored songs, so a new song appears after the next 15-minute sync.
+- Top lists rank stored artists, albums and tracks. They never add new ones.
+- The sync run's metadata records how many plays were held as `held`.
+- Real music that Apple Music doesn't carry, such as bootlegs and some remixes, stays held.
 
 ### Filtering Strategy
 

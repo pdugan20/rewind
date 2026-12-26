@@ -11,6 +11,7 @@ import { createDb } from '../db/client.js';
 import { LastfmClient } from '../services/lastfm/client.js';
 import { afterListeningSync } from '../lib/artwork-notify.js';
 import { syncListening } from '../services/lastfm/sync.js';
+import { appleMusicCheck } from '../services/lastfm/admission.js';
 import {
   syncRunning,
   recomputeStats,
@@ -172,7 +173,10 @@ adminSync.openapi(syncListeningRoute, async (c) => {
   }
 
   try {
-    const sync = syncListening(db, client, { type: syncType });
+    const sync = syncListening(db, client, {
+      type: syncType,
+      musicCheck: appleMusicCheck(c.env.APPLE_MUSIC_DEVELOPER_TOKEN),
+    });
     const result = await (['scrobbles', 'full', 'backfill'].includes(syncType)
       ? afterListeningSync(c.env, c.executionCtx, sync)
       : sync);
