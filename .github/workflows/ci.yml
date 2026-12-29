@@ -27,11 +27,11 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - name: Install npm 11.5.2
-        run: npm install --global npm@11.5.2
+      - name: Install npm 11.21.3
+        run: npm install --global npm@11.21.3
 
       - name: Verify npm version
-        run: test "$(npm --version)" = "11.5.2"
+        run: test "$(npm --version)" = "11.21.3"
 
       - run: npm ci
 
@@ -66,11 +66,11 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - name: Install npm 11.5.2
-        run: npm install --global npm@11.5.2
+      - name: Install npm 11.21.3
+        run: npm install --global npm@11.21.3
 
       - name: Verify npm version
-        run: test "$(npm --version)" = "11.5.2"
+        run: test "$(npm --version)" = "11.21.3"
 
       - run: npm ci
 
@@ -98,11 +98,11 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - name: Install npm 11.5.2
-        run: npm install --global npm@11.5.2
+      - name: Install npm 11.21.3
+        run: npm install --global npm@11.21.3
 
       - name: Verify npm version
-        run: test "$(npm --version)" = "11.5.2"
+        run: test "$(npm --version)" = "11.21.3"
 
       - run: npm ci
 
@@ -122,11 +122,11 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - name: Install npm 11.5.2
-        run: npm install --global npm@11.5.2
+      - name: Install npm 11.21.3
+        run: npm install --global npm@11.21.3
 
       - name: Verify npm version
-        run: test "$(npm --version)" = "11.5.2"
+        run: test "$(npm --version)" = "11.21.3"
 
       - run: npm ci
 
@@ -167,11 +167,11 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - name: Install npm 11.5.2
-        run: npm install --global npm@11.5.2
+      - name: Install npm 11.21.3
+        run: npm install --global npm@11.21.3
 
       - name: Verify npm version
-        run: test "$(npm --version)" = "11.5.2"
+        run: test "$(npm --version)" = "11.21.3"
 
       - run: npm ci
 
@@ -195,11 +195,11 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - name: Install npm 11.5.2
-        run: npm install --global npm@11.5.2
+      - name: Install npm 11.21.3
+        run: npm install --global npm@11.21.3
 
       - name: Verify npm version
-        run: test "$(npm --version)" = "11.5.2"
+        run: test "$(npm --version)" = "11.21.3"
 
       - run: npm ci
 
