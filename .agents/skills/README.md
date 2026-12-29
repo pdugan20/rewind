@@ -1,8 +1,9 @@
 # Repository skills
 
-This is a Rewind-specific workflow and remains **project-scoped**:
+These are Rewind-specific workflows and remain **project-scoped**:
 
 - `add-media` looks up movies and releases on TMDb and Discogs, and adds physical media through Rewind's live admin API. Lookups never write. The user's add request supplies the mutation intent, and ambiguous or large batches require confirmation as documented in the skill.
+- `verify` runs every CI check with one command and lists what to look at afterward. It never deploys.
 
 `.agents/skills` is the canonical source for Codex and Claude. Claude's `.claude/skills` entries are relative symlinks to these directories. `add-media` is maintained with Rewind because its endpoints, credentials and domain model are not general-purpose.
 

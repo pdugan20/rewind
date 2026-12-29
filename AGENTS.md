@@ -27,7 +27,11 @@ npm run lint         # Oxlint
 npm run format       # Oxfmt
 npm run lint:claude  # claudelint (validate agent instruction files)
 npm test             # Vitest
+npm run verify       # Everything CI checks
 ```
+
+Run `npm run verify` before opening a pull request. The [verify skill](.agents/skills/verify/SKILL.md) lists what
+to look at afterward.
 
 TypeScript 7 type checks everything. `typescript6` is only for the parser in `scripts/deploy-impact.test.mjs`, which uses the
 version 6 API. `lint/drizzle.mjs` holds the Oxlint rules that block a delete or update with no `where`.
