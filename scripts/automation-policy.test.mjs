@@ -258,7 +258,9 @@ function validateInstallOrdering(name, document, problems) {
         .map(stepRun)
         .join('\n');
       if (!/npm install (?:--global|-g) npm@11\.21\.3/.test(commands)) {
-        problems.push(`${name}:${jobId} must install npm 11.21.3 before npm ci`);
+        problems.push(
+          `${name}:${jobId} must install npm 11.21.3 before npm ci`
+        );
       }
       if (
         !/npm --version[\s\S]*(?:11\.21\.3)|(?:11\.21\.3)[\s\S]*npm --version/.test(
