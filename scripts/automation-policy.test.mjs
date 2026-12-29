@@ -257,15 +257,15 @@ function validateInstallOrdering(name, document, problems) {
         .slice(setupAbsoluteIndex + 1, index)
         .map(stepRun)
         .join('\n');
-      if (!/npm install (?:--global|-g) npm@11\.5\.2/.test(commands)) {
-        problems.push(`${name}:${jobId} must install npm 11.5.2 before npm ci`);
+      if (!/npm install (?:--global|-g) npm@11\.21\.3/.test(commands)) {
+        problems.push(`${name}:${jobId} must install npm 11.21.3 before npm ci`);
       }
       if (
-        !/npm --version[\s\S]*(?:11\.5\.2)|(?:11\.5\.2)[\s\S]*npm --version/.test(
+        !/npm --version[\s\S]*(?:11\.21\.3)|(?:11\.21\.3)[\s\S]*npm --version/.test(
           commands
         )
       ) {
-        problems.push(`${name}:${jobId} must assert npm 11.5.2 before npm ci`);
+        problems.push(`${name}:${jobId} must assert npm 11.21.3 before npm ci`);
       }
     }
   }
@@ -1441,13 +1441,13 @@ function validatePackages(rootPackage, mcpPackage, problems) {
   if (
     !sameObject(rootPackage.engines, {
       node: '>=26.15.1 <27',
-      npm: '11.5.2',
+      npm: '11.21.3',
     })
   ) {
-    problems.push('root engines must pin Node 26.15 and npm 11.5.2');
+    problems.push('root engines must pin Node 26.15 and npm 11.21.3');
   }
-  if (rootPackage.packageManager !== 'npm@11.5.2')
-    problems.push('root packageManager must pin npm 11.5.2');
+  if (rootPackage.packageManager !== 'npm@11.21.3')
+    problems.push('root packageManager must pin npm 11.21.3');
   if (rootPackage.devDependencies?.['claude-code-lint'] !== '1.1.0') {
     problems.push('claude-code-lint must be exact 1.1.0');
   }
@@ -1501,8 +1501,8 @@ function validatePackages(rootPackage, mcpPackage, problems) {
       'test:automation-policy must invoke the zero-network Node suite'
     );
   }
-  if (mcpPackage.packageManager !== 'npm@11.5.2')
-    problems.push('MCP packageManager must pin npm 11.5.2');
+  if (mcpPackage.packageManager !== 'npm@11.21.3')
+    problems.push('MCP packageManager must pin npm 11.21.3');
   if (mcpPackage.engines?.node !== '>=22.0.0')
     problems.push('MCP engines must preserve the supported Node 22 floor');
 }
