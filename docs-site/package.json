@@ -10,7 +10,7 @@
   "dependencies": {
     "@astrojs/cloudflare": "^14.3.3",
     "@astrojs/mdx": "^7.0.3",
-    "astro": "^7.3.5"
+    "astro": "^7.5.3"
   },
   "overrides": {
     "undici@^7.0.0": "7.30.1",
